@@ -3,6 +3,7 @@ using Forehold.Clusters;
 using Forehold.Connections;
 using Forehold.Desktop.Cluster;
 using Forehold.Diagnostics;
+using Fuju.Terminal;
 using Xunit;
 
 namespace Forehold.Desktop.Tests.ClusterUI;
@@ -167,12 +168,12 @@ public sealed partial class Interactions
         Wait(ui, () => !s.Inspecting);
         Assert.Contains("secret: hidden", s.LogResult!.Value!.Entry.Text);
         Assert.Equal(1, io.Tails);
-        Assert.InRange(ui.FindAllContainingText("earlier output").Count, 1, 100);
+        Assert.InRange(ui.FindAll<TerminalRowsNode>().Count(line => TerminalRow.Join(line.Rows).Contains("earlier output")), 1, 100);
         Shot(ui, "logs");
         ui.Window.Resize(new Fuju.Size(800, 560), 1);
         ui.RunUntilIdle();
         ui.Expect("k-table").IsAbsent();
-        var log = ui.Find<Fuju.LogView.LogViewNode>();
+        var log = ui.Find<LogView>();
         var detail = ui.FindByTestId("k-detail").BoundsInWindow;
         ui.Type("log-filter", "x");
         ui.RunAnimations();
@@ -196,7 +197,7 @@ public sealed partial class Interactions
         Assert.Equal(1, io.Tails);
         ui.Click("current-log");
         Wait(ui, () => !s.Inspecting);
-        var current = ui.Find<Fuju.LogView.LogViewNode>();
+        var current = ui.Find<LogView>();
         Assert.False(current.Selection.HasSelection);
         Assert.Equal("尾部", current.Filter);
         ui.Click("log-select");
@@ -207,11 +208,11 @@ public sealed partial class Interactions
         io.State = State.Throttled;
         ui.Click("log-refresh");
         Wait(ui, () => !s.Inspecting);
-        Assert.True(ui.Find<Fuju.LogView.LogViewNode>().BoundsInWindow.Intersect(detail).Height >= 80);
+        Assert.True(ui.Find<LogView>().BoundsInWindow.Intersect(detail).Height >= 80);
         Assert.True(s.LogResult!.IsStale);
         Assert.Same(prior.Value, s.LogResult.Value);
         Assert.NotEmpty(s.DetailError);
-        Assert.False(ui.Find<Fuju.LogView.LogViewNode>().Selection.HasSelection);
+        Assert.False(ui.Find<LogView>().Selection.HasSelection);
         Assert.NotEmpty(ui.FindAllContainingText(UiText.Words.Stale));
         Assert.Equal(3, io.Tails);
         Assert.Equal(1, io.Reads);

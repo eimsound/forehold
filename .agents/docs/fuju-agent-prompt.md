@@ -1,5 +1,7 @@
 # Fuju 开发任务 · 流式日志、文本选区与配置编辑
 
+> 以下为早期需求记录。下文两项 P0 提案仅供回顾。日志视图已改由 [Forehold 维护](development/desktop-testing.md)，使用 Fuju 的公开选区和终端行 API，裁剪提示由应用根据行键判断。
+
 请在 Fuju 工作区实现以下通用能力。目标平台为 Linux、macOS、Windows 和 Web（Fuju.Web / browser-wasm）。请直接修改代码、补回归测试、Gallery 示例和使用文档。优先完成 P0，再完成 P1。用中文汇报结果。
 
 先读工作区、Fuju、Fuju.Toolkit 及目标目录适用的 AGENTS.md，按仓库要求用英文写代码、注释和文档。核对当前源码及已发布包，已有能力直接复用。以下 API 名称均为建议，具体设计遵循 Fuju 现有约定。

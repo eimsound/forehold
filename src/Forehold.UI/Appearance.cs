@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Fuju.Editor;
+using Fuju.Terminal;
 
 namespace Forehold.Desktop;
 
@@ -42,6 +43,25 @@ internal sealed record Appearance(ThemeMode Theme = ThemeMode.System, bool Compa
                 ? a : new();
         }
         catch (JsonException) { return new(); }
+    }
+
+    internal Theme ConsoleTheme(Theme inherited, Scheme scheme)
+    {
+        var theme = CodeTheme(inherited, scheme, ConsoleSize);
+        return scheme switch
+        {
+            Scheme.Nord => TerminalPalette.Nord.Apply(theme),
+            Scheme.Dracula => TerminalPalette.Dracula.Apply(theme),
+            Scheme.Solarized => TerminalPalette.SolarizedLight.Apply(theme),
+            _ => theme
+        };
+    }
+
+    internal Theme LogTheme(Theme inherited)
+    {
+        var theme = ConsoleTheme(inherited, LogScheme);
+        return theme.With(b => b.Set(TerminalTheme.Foreground, theme.Get(EditorTokens.Foreground))
+            .Set(TerminalTheme.Background, theme.Get(EditorTokens.Background)));
     }
 
     internal Theme CodeTheme(Theme inherited, Scheme scheme, int size)

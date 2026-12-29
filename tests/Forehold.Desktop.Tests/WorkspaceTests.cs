@@ -5,8 +5,8 @@ using System.Text;
 using Forehold.Connections;
 using Forehold.Hosting;
 using Fuju;
+using Fuju.Terminal;
 using Fuju.Testing;
-using Fuju.LogView;
 using Fuju.Theming;
 using Xunit;
 
@@ -456,9 +456,9 @@ public sealed partial class WorkspaceTests : IDisposable
         ui.Click("tab-Logs");
         ui.RunUntil(() => !shell.Inspecting);
         Assert.Empty(shell.DetailError);
-        var log = ui.Find<LogViewNode>();
+        var log = ui.Find<LogView>();
         int reads = calls.Count;
-        Assert.InRange(ui.FindAllContainingText("healthy output").Count, 1, 80);
+        Assert.InRange(ui.FindAll<TerminalRowsNode>().Count(line => TerminalRow.Join(line.Rows).Contains("healthy output")), 1, 80);
         Capture(ui, "logs");
         ui.Click("log-select");
         Assert.True(log.Selection.HasSelection);

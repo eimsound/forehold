@@ -252,7 +252,7 @@ public sealed partial class EngineUiTests
         ui.RunAnimations();
         var logs = Assert.Single(shell.LogTabs);
         var feed = logs.Live.Value!;
-        var viewer = ui.Find<Fuju.LogView.LogViewNode>();
+        var viewer = ui.Find<LogView>();
         ui.Click("open-terminal");
         PreviewShell(ui, server);
         ConfirmShell(ui);
@@ -262,7 +262,7 @@ public sealed partial class EngineUiTests
         ui.RunUntil(() => server.TerminalClosed);
         Assert.Same(logs, shell.ActiveLog);
         Assert.Same(feed, logs.Live.Value);
-        Assert.Same(viewer, ui.Find<Fuju.LogView.LogViewNode>());
+        Assert.Same(viewer, ui.Find<LogView>());
         Assert.False(server.FollowClosed);
         Assert.Single(server.Requests, r => r.Contains("follow=true"));
         ui.Click("log-close");

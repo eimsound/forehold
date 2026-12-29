@@ -4,7 +4,6 @@ using System.Text;
 using Forehold.Connections;
 using Forehold.Runtime;
 using Fuju;
-using Fuju.LogView;
 using Fuju.Testing;
 using Xunit;
 
@@ -194,7 +193,7 @@ public sealed class StreamingTests : IDisposable
         var tab = shell.ActiveLog!;
         var feed = Follow(ui, tab);
         ui.RunUntil(() => feed.View.Count == 1);
-        var viewer = ui.Find<LogViewNode>();
+        var viewer = ui.Find<LogView>();
         var revision = feed.Revision.Value;
         var count = requests.Count;
         ui.Click("workspace-open");
@@ -214,7 +213,7 @@ public sealed class StreamingTests : IDisposable
         Assert.True(other.ActivateWorkspace(shell));
         ui.RunUntil(() => feed.View.Count == 5);
         Assert.Equal(revision + 1, feed.Revision.Value);
-        Assert.Same(viewer, ui.Find<LogViewNode>());
+        Assert.Same(viewer, ui.Find<LogView>());
         Assert.True(viewer.IsEffectivelyVisible);
         Assert.Equal(count, requests.Count);
     }
@@ -230,14 +229,15 @@ public sealed class StreamingTests : IDisposable
         var tab = shell.ActiveLog!;
         var feed = Follow(ui, tab);
         ui.RunUntil(() => feed.View.Count == 1);
-        var log = ui.Find<LogViewNode>();
+        var log = ui.Find<LogView>();
         ui.Type("dock-filter", "ready");
         ui.RunAnimations();
         ui.Click("dock-select");
         var calls = requests.Count;
         burst.SetResult();
-        ui.RunUntil(() => feed.View.Evicted == 3003 && !log.IsSearching);
+        ui.RunUntil(() => feed.View.Evicted == 3003);
         ui.RunAnimations();
+        Assert.False(log.IsSearching);
         Assert.Equal(0, log.MatchCount);
         Assert.False(log.Selection.HasSelection);
         Assert.True(log.IsMounted);
@@ -246,6 +246,24 @@ public sealed class StreamingTests : IDisposable
         Assert.Equal(calls, requests.Count);
         ui.Click("log-close");
         ui.RunUntil(() => Volatile.Read(ref closed) == 1);
+    }
+
+    [Fact]
+    public void DockWarnsWhenOnlyPartOfTheSelectionSurvives()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        flood = true;
+        using var ui = Mount(out var shell);
+        var feed = Follow(ui, shell.ActiveLog!);
+        burst.SetResult();
+        ui.RunUntil(() => feed.View.Evicted == 3003);
+        ui.Click("dock-select");
+        eof.SetResult();
+        ui.RunUntil(() => feed.Ended == 1);
+        string warning = Expected("Selection trimmed", "选区已裁剪");
+        ui.ExpectText(warning).IsVisible();
+        ui.Click("dock-select");
+        Assert.Empty(ui.FindAllContainingText(warning));
     }
 
     [Fact]
@@ -289,7 +307,7 @@ public sealed class StreamingTests : IDisposable
         ui.Type("dock-filter", "next");
         var feed = Follow(ui, tab);
         ui.RunUntil(() => feed.View.Count == 1);
-        var log = ui.Find<LogViewNode>();
+        var log = ui.Find<LogView>();
         Assert.False(log.IsFollowing);
         Assert.Equal("next", log.Query);
         Assert.Equal(0, log.MatchCount);

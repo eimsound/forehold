@@ -1,4 +1,4 @@
-<Project Sdk="Fuju.Sdk/0.1.0-preview.34">
+<Project Sdk="Fuju.Sdk/0.1.0-preview.36">
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>WinExe</OutputType>

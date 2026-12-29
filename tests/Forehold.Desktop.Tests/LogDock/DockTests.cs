@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Net;
 using Forehold.Connections;
 using Fuju;
-using Fuju.LogView;
 using Fuju.Testing;
 using Xunit;
 
@@ -137,21 +136,25 @@ public sealed class DockTests : IDisposable
     public void KeyboardResizePauseFilterCopyRetainAndDisconnect()
     {
         using var ui = Mount(out var s);
+        s.Options = s.Options with { LineNumbers = true };
         ui.Click(ui.FindByText(s.Page[0].Cells[0]));
         ui.Press('l');
         Assert.Single(s.LogTabs);
         Loaded(ui, s);
         var first = s.ActiveLog!;
-        var log = ui.Find<LogViewNode>();
+        var log = ui.Find<LogView>();
         Assert.True(log.Bounds.Height >= 70);
         ui.Type("dock-filter", "hello");
         ui.RunAnimations();
         Assert.Equal(500, log.MatchCount);
         ui.Click("dock-next");
         ui.Click("dock-only");
+        ui.RunAnimations();
         ui.Click("dock-select");
         ui.Click("dock-copy");
+        Assert.StartsWith("1  ", ui.Platform.TestClipboard.Text);
         Assert.Contains("secret: hidden", ui.Platform.TestClipboard.Text);
+        ui.ExpectText(UiText.Words.Copied).IsVisible();
         ui.Click("log-pause");
         ui.Click("dock-refresh");
         Assert.True(first.Paused.Value);
@@ -238,12 +241,12 @@ public sealed class DockTests : IDisposable
         ui.Click("dock-only");
         ui.Type("dock-filter", "hello");
         ui.Click("dock-follow");
-        var log = ui.Find<LogViewNode>();
+        var log = ui.Find<LogView>();
         Assert.False(log.IsFollowing);
         ui.Click("dock-refresh");
         Loaded(ui, s);
         ui.RunAnimations();
-        var replacement = ui.Find<LogViewNode>();
+        var replacement = ui.Find<LogView>();
         Assert.False(log.IsMounted);
         Assert.False(replacement.IsFollowing);
         Assert.Equal("hello", replacement.Query);

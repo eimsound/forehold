@@ -1,5 +1,4 @@
 using Forehold.Diagnostics;
-using Fuju.LogView;
 
 namespace Forehold.Desktop;
 

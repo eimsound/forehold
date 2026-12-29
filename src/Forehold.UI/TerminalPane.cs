@@ -30,18 +30,6 @@ internal sealed partial class TerminalPane(ConsoleSession owner, TerminalSession
         base.OnUnmount();
     }
 
-    Theme Colors(Theme inherited)
-    {
-        var theme = appearance.CodeTheme(inherited, appearance.TerminalScheme, appearance.ConsoleSize);
-        return appearance.TerminalScheme switch
-        {
-            Scheme.Nord => TerminalPalette.Nord.Apply(theme),
-            Scheme.Dracula => TerminalPalette.Dracula.Apply(theme),
-            Scheme.Solarized => TerminalPalette.SolarizedLight.Apply(theme),
-            _ => theme
-        };
-    }
-
     string Status(ConsoleStatus state) => state switch
     {
         ConsoleStatus.Connected => Chinese ? "已连接 · F6 移出焦点" : "Connected · F6 to move focus",
@@ -59,7 +47,8 @@ internal sealed partial class TerminalPane(ConsoleSession owner, TerminalSession
         var view = TerminalUI.Terminal(terminal).CopyOnSelect(false).ReadOnly(state != ConsoleStatus.Connected)
             .ReserveKey(key => key.Key == NamedKey.F6 || IsPaste(key))
             .AccessibleName(Chinese ? "终端" : "Terminal")
-            .Font(appearance.Mono).FontSize(appearance.ConsoleSize).Theme(Colors)
+            .Font(appearance.Mono).FontSize(appearance.ConsoleSize)
+            .Theme(t => appearance.ConsoleTheme(t, appearance.TerminalScheme))
             .OnFocusChanged(_ => focusVersion++)
             .OnError(_ => { if (IsMounted) Notice = Chinese ? "终端操作失败" : "Terminal operation failed"; });
         view.OnKeyDown(e =>

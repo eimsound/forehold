@@ -1,6 +1,5 @@
 using Forehold.Desktop.Cluster;
 using Fuju.Editor;
-using Fuju.LogView;
 
 namespace Forehold.Desktop;
 
@@ -39,19 +38,15 @@ internal sealed partial class Shell
     {
         [State] private partial bool OnlyMatches { get; set; } = tab?.OnlyMatches ?? true;
         [State] private partial bool SelectedText { get; set; }
-        [State] private partial bool Trimmed { get; set; }
         [State] private partial string CopyStatus { get; set; } = "";
-        LogViewNode log = null!;
+        LogView log = null!;
         int selectionVersion;
 
         void Search(string query)
         {
             if (tab == null) shell.logSearch = query;
             else tab.Query = query;
-            // Avoid indexing the previous query against a newly filtered result.
-            if (OnlyMatches && query != log.Query) log.Query = "";
-            log.Filter = OnlyMatches ? query : "";
-            log.Query = query;
+            log.Search(query, OnlyMatches);
         }
 
         async Task Copy()
@@ -77,15 +72,15 @@ internal sealed partial class Shell
 
         protected override Node Build()
         {
-            log = LogViewUI.LogView(Reactive.Untracked(() => shell.Options.LineNumbers) ? new NumberedLines(source) : source).AccessibleName(Words.Logs).TestId(id);
+            log = new LogView(Reactive.Untracked(() => shell.Options.LineNumbers) ? new NumberedLines(source) : source)
+                .AccessibleName(Words.Logs).TestId(id);
             Search(tab?.Query ?? shell.logSearch);
             if (tab?.Follow == false) log.Pause();
             string Id(string suffix) => (tab == null ? "log-" : "dock-") + suffix;
-            log.Selection.SelectionChanged += _ =>
+            log.Selection.SelectionChanged += () =>
             {
                 selectionVersion++;
                 SelectedText = log.Selection.HasSelection;
-                Trimmed = log.Selection.Selection?.IsIncomplete == true;
                 CopyStatus = "";
             };
 
@@ -98,14 +93,14 @@ internal sealed partial class Shell
             return Column(
                 Row(TextField(() => log.Query, Search).MaxLength(maxLength).Placeholder(Words.FilterRetainedLogs)
                         .AccessibleName(Words.FilterRetainedLogs).Grow().TestId(Id("filter"))
-                        .Shortcut(new(Key.Enter), () => log.FindNext())
-                        .Shortcut(new(Key.Enter, KeyModifiers.Shift), () => log.FindPrevious()),
+                        .Shortcut(new(Key.Enter), log.FindNext)
+                        .Shortcut(new(Key.Enter, KeyModifiers.Shift), log.FindPrevious),
                     Text(() => log.IsSearching ? "…" : log.Query == "" ? "" :
                         log.CurrentMatch is int index ? $"{index + 1}/{log.MatchCount}" : log.MatchCount.ToString())
                         .FontSize(12).Color(Muted).LiveRegion(),
-                    ActionIcon(I.ChevronUp20Regular, EditorStrings.Current.PreviousMatch, () => log.FindPrevious())
+                    ActionIcon(I.ChevronUp20Regular, EditorStrings.Current.PreviousMatch, log.FindPrevious)
                         .Enabled(() => log.MatchCount > 0),
-                    ActionIcon(I.ChevronDown20Regular, EditorStrings.Current.NextMatch, () => log.FindNext())
+                    ActionIcon(I.ChevronDown20Regular, EditorStrings.Current.NextMatch, log.FindNext)
                         .Enabled(() => log.MatchCount > 0).TestId(Id("next")))
                     .Gap(3).AlignItems(Align.Center),
                 Row(CheckBox(Words.OnlyMatches, () => OnlyMatches, value =>
@@ -114,7 +109,7 @@ internal sealed partial class Shell
                         if (tab != null) tab.OnlyMatches = value;
                         Search(log.Query);
                     }).TestId(Id("only")),
-                    Text(() => Trimmed
+                    Text(() => log.SelectionTrimmed
                         ? DockText("Selection trimmed", "选区已裁剪") : CopyStatus).FontSize(12).MaxLines(1).Grow().LiveRegion(),
                     Show(() => tab != null, () => CheckBox(DockText("Follow", "跟随"), () => log.IsFollowing,
                         follow => { if (follow) log.GoToLatest(); else log.Pause(); }).TestId("dock-follow")),
@@ -130,8 +125,8 @@ internal sealed partial class Shell
                 Caption(Words.NoLogs).Visible(() => Count() == 0),
                 Caption(EditorStrings.Current.NoResults).Visible(() => Count() > 0 && !log.IsSearching && OnlyMatches &&
                     log.Query.Length > 0 && log.MatchCount == 0),
-                log.Grow().Background(EditorTokens.Background).Foreground(EditorTokens.Foreground)
-                    .Theme(t => shell.Options.CodeTheme(t, shell.Options.LogScheme, shell.Options.ConsoleSize))).Gap(3);
+                log.Grow().Background(EditorTokens.Background)
+                    .Theme(t => shell.Options.LogTheme(t))).Gap(3);
         }
     }
 }
