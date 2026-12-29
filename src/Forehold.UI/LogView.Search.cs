@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Fuju.Animation;
 using Fuju.Terminal;
 
@@ -120,25 +121,16 @@ internal sealed partial class LogView
         // Tabs and cursor movement depend on the actual columns. Only the occurrence
         // number carries across from the index, never the offset in Line.Plain.
         string text = TerminalRow.Join(rows);
-        int ordinal = 0, selected = -1;
-        int at = text.IndexOf(query, Comparison);
-        while (at >= 0)
-        {
-            // Adjacent occurrences need only one change of style.
-            int start = at, end;
-            do
-            {
-                if (ordinal++ == active) selected = at;
-                end = at + query.Length;
-                at = text.IndexOf(query, end, Comparison);
-            } while (at == end);
-            rows = TerminalRow.WithAttributes(rows, start, end - start,
-                static a => a with { Style = a.Style ^ TerminalTextStyle.Inverse });
-        }
-        if (active == null) return rows;
-        matchPosition = 0.5f;
-        if (selected < 0) return rows;
-        var marked = TerminalRow.WithAttributes(rows, selected, query.Length,
+        if (active.HasValue) matchPosition = 0.5f;
+        int first = text.IndexOf(query, Comparison);
+        if (first < 0) return rows;
+        var ranges = new List<(int Start, int Length)>();
+        for (int at = first; at >= 0; at = text.IndexOf(query, at + query.Length, Comparison))
+            ranges.Add((at, query.Length));
+        rows = TerminalRow.WithAttributes(rows, CollectionsMarshal.AsSpan(ranges),
+            static a => a with { Style = a.Style ^ TerminalTextStyle.Inverse });
+        if (active is not int index || index >= ranges.Count) return rows;
+        var marked = TerminalRow.WithAttributes(rows, ranges[index].Start, query.Length,
             static a => a with { Underline = TerminalUnderline.Double });
         // WithAttributes shares unchanged rows. The first changed row starts the match.
         for (int i = 0; i < rows.Length; i++)

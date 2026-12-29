@@ -54,6 +54,38 @@ public sealed class LogViewTests
     }
 
     [Fact]
+    public void DenseMatchesInvertEveryHitAndUnderlineOnlyTheLastAcrossAWrap()
+    {
+        var lines = new LiveLogRing();
+        const int repeats = 4096;
+        string prefix = string.Concat(Enumerable.Repeat("hit.hitHIT.", repeats));
+        lines.Append(prefix);
+        using var ui = UITest.Mount(() => new LogView(lines), new Size(900, 240));
+        var log = ui.Find<LogView>();
+        int columns = ui.Find<TerminalRowsNode>().Rows[0].Columns;
+        // Put the last hit's first character in the final column, adjacent to another hit.
+        string text = prefix.PadRight((prefix.Length / columns + 2) * columns - 4, '.') + "hithit";
+        lines.Clear();
+        lines.Append(text);
+        log.Refresh();
+        log.Search("hit", onlyMatches: false);
+        ui.RunAnimations();
+        Assert.Equal(repeats * 3 + 2, log.MatchCount);
+        log.FindPrevious();
+        ui.RunUntilIdle();
+        Assert.Equal(log.MatchCount - 1, log.CurrentMatch);
+        var rows = ui.Find<TerminalRowsNode>().Rows;
+        Assert.True(rows[^1].IsContinuation);
+        Assert.Equal("it", rows[^1].ToString());
+        for (int i = 0; i < text.Length; i++)
+        {
+            var cell = rows[i / columns].GetAttributes(i % columns);
+            Assert.Equal(text[i] == '.' ? TerminalTextStyle.None : TerminalTextStyle.Inverse, cell.Style);
+            Assert.Equal(i >= text.Length - 3 ? TerminalUnderline.Double : TerminalUnderline.None, cell.Underline);
+        }
+    }
+
+    [Fact]
     public void NavigationRevealsTheMatchedWrapWithinALongLine()
     {
         using var ui = Mount("hit" + new string('x', 1800) + "hithit");

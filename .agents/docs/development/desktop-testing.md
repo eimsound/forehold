@@ -51,7 +51,7 @@ python3 tools/envtest/run.py dotnet test tests/Forehold.Desktop.Tests -c Release
 
 ## 日志视图
 
-桌面和 Web 共用 Forehold 的 [LogView](../../../src/Forehold.UI/LogView.cs)。列表按日志行的稳定键虚拟化，每项由一个 `TerminalUI.Rows` 绘制，软折行不影响跨行选择和复制。[查找](../../../src/Forehold.UI/LogView.Search.cs)按帧扫描，在 256 列下缓存每行的纯文字，标记命中时重新读取实际列宽对应的文字。选区起点因淘汰移到过滤后列表的第一行时显示裁剪提示。可单独运行[日志回归测试](../../../tests/Forehold.Desktop.Tests/LiveLogs/LogViewTests.cs)。
+桌面和 Web 共用 Forehold 的 [LogView](../../../src/Forehold.UI/LogView.cs)。列表按日志行的稳定键虚拟化，每项由一个 `TerminalUI.Rows` 绘制，软折行不影响跨行选择和复制。[查找](../../../src/Forehold.UI/LogView.Search.cs)按帧扫描，在 256 列下缓存每行的纯文字，显示时从当前列宽下的 `TerminalRow.Join` 结果计算命中区间，调用一次 `WithAttributes` 将整行命中批量反色，再给当前命中加双下划线。选区起点因淘汰移到过滤后列表的第一行时显示裁剪提示。可单独运行[日志回归测试](../../../tests/Forehold.Desktop.Tests/LiveLogs/LogViewTests.cs)。
 
 ```sh
 dotnet test tests/Forehold.Desktop.Tests -c Release --filter FullyQualifiedName~LiveLogs.LogViewTests
@@ -59,7 +59,7 @@ dotnet test tests/Forehold.Desktop.Tests -c Release --filter FullyQualifiedName~
 
 ## 桌面版构建
 
-从仓库根目录使用 .NET 11 SDK。在 Linux x64 图形会话验证，需 ICU、fontconfig 和支持中文的系统字体。使用 nuget.org 发布的 Fuju.Sdk、Fuju.Fluent、Fuju.Icons.Fluent 和 Fuju.Testing 0.1.0-preview.36、Fuju.Terminal 0.1.0-preview.35 以及 Fuju.Editor 0.1.0-preview.34。无需本地 Fuju 源码或 Node.js。
+从仓库根目录使用 .NET 11 SDK。在 Linux x64 图形会话验证，需 ICU、fontconfig 和支持中文的系统字体。使用 nuget.org 发布的 Fuju.Sdk、Fuju.Fluent、Fuju.Icons.Fluent、Fuju.Testing 和 Fuju.Terminal 0.1.0-preview.36 以及 Fuju.Editor 0.1.0-preview.34。无需本地 Fuju 源码或 Node.js。
 
 ```sh
 dotnet build src/Forehold.Desktop -c Release
