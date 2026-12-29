@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Forehold
+Comment=Manage containers, Compose projects and Kubernetes workloads
+Exec=forehold
+Icon=forehold
+Terminal=false
+Categories=Development;System;
+StartupWMClass=app.forehold.desktop

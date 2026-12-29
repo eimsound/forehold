@@ -1,0 +1,24 @@
+<Project>
+  <PropertyGroup>
+    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
+  </PropertyGroup>
+  <Import Project="Sdk.props" Sdk="Fuju.Sdk" Version="0.1.0-preview.34" />
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DefineConstants>$(DefineConstants);FOREHOLD_WEB</DefineConstants>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <FujuAppName>Forehold</FujuAppName>
+    <FujuControlLanguages>en;zh-Hans</FujuControlLanguages>
+    <FujuBundleIdentifier>app.forehold.web</FujuBundleIdentifier>
+  </PropertyGroup>
+  <Import Project="../Forehold.UI/Forehold.UI.projitems" Label="Shared" />
+  <ItemGroup>
+    <Content Remove="Strings/*.json" />
+    <FujuStrings Include="Strings/*.json" ClassName="Forehold.Desktop.WebMessages" Component="Web" DefaultLanguage="en" />
+    <EmbeddedResource Include="$(ForeholdIcon)" LogicalName="forehold.png" />
+  </ItemGroup>
+  <Import Project="Sdk.targets" Sdk="Fuju.Sdk" Version="0.1.0-preview.34" />
+</Project>

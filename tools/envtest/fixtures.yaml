@@ -1,0 +1,91 @@
+apiVersion: v1
+kind: Pod
+metadata: {name: web, labels: {app: web}}
+spec:
+  containers: [{name: web, image: example.invalid/web:v1}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec:
+  selector: {app: web}
+  ports: [{port: 80}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers: [{name: web, image: example.invalid/web:v1}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: managed}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: managed}}
+  template:
+    metadata: {labels: {app: managed}}
+    spec:
+      containers: [{name: managed, image: example.invalid/web:v1}]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: managed}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: managed}
+  minReplicas: 1
+  maxReplicas: 5
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: widgets.forehold.test}
+spec:
+  group: forehold.test
+  names: {kind: Widget, plural: widgets, singular: widget}
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - {name: Color, type: string, jsonPath: .spec.color}
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                color: {type: string}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: reader}
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, services, events]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, daemonsets, statefulsets]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [get, update]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [forehold.test]
+    resources: [widgets]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: reader}
+subjects:
+  - {apiGroup: rbac.authorization.k8s.io, kind: User, name: Forehold-Limited}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}

@@ -1,0 +1,43 @@
+name: Linux desktop package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version without the v prefix
+        required: true
+        default: 0.1.0-preview.2
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.100
+      # Only the loopback SSH test fixture needs Go. Forehold.Desktop ships as pure C# Native AOT.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: tests/Forehold.Application.Tests/sshfixture/go.mod
+          cache-dependency-path: tests/Forehold.Application.Tests/sshfixture/go.sum
+      - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev squashfs-tools desktop-file-utils
+      - name: Test the desktop application
+        run: dotnet test tests/Forehold.Desktop.Tests -c Release
+      - name: Build and verify Native AOT archive and AppImage
+        env:
+          VERSION: ${{ inputs.version }}
+        run: tools/release/linux-x64.sh "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Forehold-linux-x64
+          path: artifacts/release/*
+          if-no-files-found: error
+          compression-level: 0

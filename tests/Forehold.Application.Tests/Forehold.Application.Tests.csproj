@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../ExecWebSocket.cs" Link="ExecWebSocket.cs" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../src/Forehold.Client/Forehold.Client.csproj"/>
+    <ProjectReference Include="../../src/Forehold.Application/Forehold.Application.csproj"/>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0"/>
+    <PackageReference Include="xunit" Version="2.9.3"/>
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2"/>
+  </ItemGroup>
+</Project>

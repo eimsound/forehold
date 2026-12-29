@@ -1,0 +1,18 @@
+{
+  "Password": "密码",
+  "SignIn": "登录",
+  "SignOut": "退出登录",
+  "Denied": "密码错误，请重试。",
+  "Expired": "会话已过期，请重新登录。",
+  "Failed": "无法连接 Forehold，请重试。",
+  "LogoutFailed": "无法确认是否已退出登录。请重试以结束会话。",
+  "SessionHint": "此浏览器将保持登录 7 天，使用期间会自动续期。",
+  "Catalog": "服务器连接",
+  "NoProfiles": "服务器上尚未保存连接。",
+  "CatalogHint": "请选择 Forehold 服务器上的连接。",
+  "InstallHint": "Docker 和 Podman 连接使用 Forehold 服务器可访问的网络和文件。",
+  "Trust": "连接前请核对服务器上的引擎和端点。",
+  "Engines": "引擎",
+  "RemoveHint": "从服务器移除此连接？其资源将保持不变。",
+  "ServerAccess": "有写入权限"
+}

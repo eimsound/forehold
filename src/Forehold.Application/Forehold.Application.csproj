@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+<ItemGroup>
+<ProjectReference Include="../Forehold.Connections/Forehold.Connections.csproj" />
+<ProjectReference Include="../Forehold.Hosting/Forehold.Hosting.csproj" />
+<ProjectReference Include="../Forehold.Runtime/Forehold.Runtime.csproj" />
+<ProjectReference Include="../Forehold.Nodes/Forehold.Nodes.csproj" />
+<ProjectReference Include="../Forehold.Diagnostics/Forehold.Diagnostics.csproj" />
+<ProjectReference Include="../Forehold.Projects/Forehold.Projects.csproj" />
+<ProjectReference Include="../Forehold.Transports/Forehold.Transports.csproj" />
+<ProjectReference Include="../Forehold.Clusters/Forehold.Clusters.csproj" />
+</ItemGroup></Project>

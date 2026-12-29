@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);WEB_TERMINAL_TEST</DefineConstants>
+    <DefineConstants Condition="$([MSBuild]::IsOSPlatform('Linux'))">$(DefineConstants);FUJU_LINUX_TEST</DefineConstants>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../ExecWebSocket.cs" Link="ExecWebSocket.cs" />
+    <ProjectReference Include="../../src/Forehold.Desktop/Forehold.Desktop.csproj" />
+    <ProjectReference Include="../../src/Forehold.Client/Forehold.Client.csproj" />
+    <Compile Include="../../src/Forehold.Web/Engine/WebTerminal.cs;../../src/Forehold.Web/Engine/WebEngineStream.cs" LinkBase="Terminal" />
+    <PackageReference Include="Fuju.Testing" Version="0.1.0-preview.34" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0"/>
+    <PackageReference Include="xunit" Version="2.9.3"/>
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2"/>
+  </ItemGroup>
+</Project>

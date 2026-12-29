@@ -1,0 +1,22 @@
+**/bin/
+**/obj/
+artifacts/
+__pycache__/
+*.user
+
+# Local design studies and generated previews
+/brand/
+/prototype/
+/.agents/docs/*.html
+**/node_modules/
+**/TestResults/
+.vs/
+.idea/
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+*.pfx
+*.key
+*.pem

@@ -1,0 +1,17 @@
+services:
+  web:
+    image: forehold-web:local
+    restart: unless-stopped
+    ports:
+      - "${LAN_IP}:8443:8443"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    group_add: ["${SOCKET_GROUP}"]
+    volumes:
+      - ./config:/config:ro
+      - ./data:/data:rw
+      - ./auth:/auth:rw
+      - /run/docker.sock:/run/docker.sock:ro
+    tmpfs:
+      - /tmp:noexec,nosuid,size=32m

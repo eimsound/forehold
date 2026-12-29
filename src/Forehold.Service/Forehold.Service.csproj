@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Forehold.Service.Tests" />
+    <ProjectReference Include="../Forehold.Application/Forehold.Application.csproj"/>
+    <ProjectReference Include="../Forehold.Compose/Forehold.Compose.csproj" />
+    <EmbeddedResource Include="../Forehold.UI/Strings/*.json" LogicalName="Compose.%(Filename)%(Extension)" WithCulture="false" />
+  </ItemGroup>
+</Project>

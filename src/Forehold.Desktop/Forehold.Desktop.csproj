@@ -1,0 +1,25 @@
+<Project Sdk="Fuju.Sdk/0.1.0-preview.34">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>Forehold</AssemblyName>
+    <RootNamespace>Forehold.Desktop</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Fuju.Sdk defaults to invariant mode, which hides the system UI culture. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <PublishAot>false</PublishAot>
+    <FujuAppName>Forehold</FujuAppName>
+    <FujuBundleIdentifier>app.forehold.desktop</FujuBundleIdentifier>
+  </PropertyGroup>
+  <Import Project="../Forehold.UI/Forehold.UI.projitems" Label="Shared" />
+  <PropertyGroup>
+    <!-- Fuju.Windows converts the PNG with Windows PowerShell. -->
+    <FujuIcon Condition="!$(RuntimeIdentifier.StartsWith('win')) or $([MSBuild]::IsOSPlatform('Windows'))">$(ForeholdIcon)</FujuIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(ForeholdIcon)" Link="Assets/forehold.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <ProjectReference Include="../Forehold.Compose/Forehold.Compose.csproj" />
+    <InternalsVisibleTo Include="Forehold.Desktop.Tests" />
+  </ItemGroup>
+</Project>
