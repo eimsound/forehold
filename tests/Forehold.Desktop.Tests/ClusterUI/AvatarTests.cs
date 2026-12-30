@@ -103,12 +103,10 @@ public sealed partial class Interactions
     public void AvatarEditAndResetPreserveTarget()
     {
         var profile = Profile.ForTarget(new KubeconfigTarget(), Path.Combine(dir.FullName, "never-open"), "west",
-            production: true, preferredNamespace: "blue");
+            preferredNamespace: "blue");
         Files.Change(null, profile);
         using var ui = Mount(out var s);
-        Assert.NotEmpty(ui.FindAllContainingText(Expected("Production", "生产")));
         ui.Click("manage");
-        Assert.NotEmpty(ui.FindAllContainingText(Expected("Mark as production", "标记为生产环境")));
         ui.Type("cluster-name", "lab east");
         ui.FindByText("LE");
         ui.Click("mode-Icon");
@@ -124,7 +122,9 @@ public sealed partial class Interactions
         Assert.Equal(AvatarIcon.Cloud, saved.AvatarFor(p.Id).Icon);
         ui.Within(ui.FindByTestId("rail")).FindByTestId("avatar-Cloud");
         ui.Click("settings");
-        ui.Click("settings-Connections");
+        ChooseSetting(ui, UiText.Words.Connections);
+        ui.RunAnimations();
+        ui.Expect("connection-dialog").IsAbsent();
         Assert.Equal(2, ui.FindAll(n => n.TestIdentifier == "avatar-Cloud").Count);
         ui.Click($"edit-{p.Id}");
         ui.Click("reset-avatar");

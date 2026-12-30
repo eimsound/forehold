@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Forehold.Connections;
 using Fuju;
+using Fuju.Accessibility;
 using Fuju.Testing;
 using Xunit;
 using static Fuju.UI;
@@ -12,11 +13,36 @@ public sealed class Interactions : IDisposable
 {
     readonly DirectoryInfo root = Directory.CreateTempSubdirectory("native-");
     DesktopFiles Files => new(root.FullName);
-    public void Dispose() => root.Delete(true);
+    static string? Shots => Environment.GetEnvironmentVariable("FOREHOLD_SCREENSHOTS");
+#if FUJU_LINUX_TEST
+    readonly Fuju.Linux.Typography.LinuxTextSystem? fonts = Shots == null ? null : new();
+#endif
+
+    public void Dispose()
+    {
+#if FUJU_LINUX_TEST
+        fonts?.Dispose();
+#endif
+        root.Delete(true);
+    }
+
+    static void Capture(UITest ui, string name)
+    {
+        if (Shots is not { Length: > 0 } path) return;
+        Directory.CreateDirectory(path);
+        ui.RunAnimations();
+        ui.Capture().Save(Path.Combine(path, $"native-{name}.png"));
+    }
 
     UITest Mount(out Shell shell)
     {
-        var options = new TestOptions { ImageDecoder = new Fuju.Imaging.PngDecoder() };
+        var options = new TestOptions
+        {
+            ImageDecoder = new Fuju.Imaging.PngDecoder(),
+#if FUJU_LINUX_TEST
+            TextSystem = fonts,
+#endif
+        };
         var routed = UITest.Mount(TestWindow(Files), options);
         var mounted = shell = routed.Find<Shell>();
         routed.RunUntil(() => mounted.Ready);
@@ -85,14 +111,13 @@ public sealed class Interactions : IDisposable
         ui.Click("native-edit");
         ui.Fill("native-label", "renamed");
         ui.Fill("native-default", "green");
-        ui.Click(ui.FindByText(UiText.Words.MarkAsProduction));
         ui.Click("native-save");
         Wait(ui, () => !shell.Saving);
         Assert.Same(lease, shell.NativeLease);
         Assert.Equal("blue", lease.Profile.PreferredNamespace);
         ui.Click("node-compose");
         var dialog = ui.Find<Shell.ComposeDialog>();
-        var header = $"{UiText.Words.ProdPrefix}renamed  ·  {UiText.Words.Namespace}  green";
+        var header = $"renamed  ·  {UiText.Words.Namespace}  green";
         Assert.NotEmpty(ui.FindAllContainingText(header));
         ui.Type("yaml-project", "shop");
         ui.Type("yaml-file-path", Path.Combine(root.FullName, "compose.yml"));
@@ -133,6 +158,7 @@ public sealed class Interactions : IDisposable
         Wait(ui, () => shell.NativeData != null);
         Assert.True(shell.NativeConnected);
         Assert.True(shell.NativeLease!.ReadOnly);
+        Capture(ui, "overview");
         Assert.Equal(["/fixture/nerdctl --address unix:///fixture/containerd.sock --namespace blue ps --all --quiet --no-trunc",
             "/fixture/nerdctl --address unix:///fixture/containerd.sock --namespace blue container inspect one two"], log);
         ui.PressShortcut('k');
@@ -141,10 +167,14 @@ public sealed class Interactions : IDisposable
         ui.Press(Key.Enter);
         ui.Click("native-close-detail");
         Assert.Equal(2, log.Count);
-        ui.Click("native-nav-Projects");
+        ui.Click(ui.FindByRole(SemanticRole.ListBoxOption, "Compose"));
         ui.Click(ui.FindByText("shop"));
+        Capture(ui, "compose");
         ui.Click("native-close-detail");
-        ui.Click("native-nav-Containers");
+        ui.Click(ui.FindByRole(SemanticRole.ListBoxOption, UiText.Words.Containers));
+        ui.Click(ui.FindByText(UiText.Words.Name));
+        Wait(ui, () => ui.FindByTestId("native-list").IsEffectivelyEnabled);
+        Capture(ui, "containers");
         ui.Type("native-filter", "two");
         Wait(ui, () => ui.FindAll(n => n.TestIdentifier == "native-row").Count == 1);
         Assert.Equal(2, log.Count);
@@ -210,7 +240,7 @@ public sealed class Interactions : IDisposable
             shell.NativeData = Shell.NativeSnapshot.Names(new(Nodes.ReadState.Available,
                 Enumerable.Range(1, 32000).Select(i => $"scope-{i}").ToArray()));
             ui.RunUntilIdle();
-            ui.Click("native-nav-Namespaces");
+            ui.Click(ui.FindByRole(SemanticRole.ListBoxOption, UiText.Words.NavNamespace));
             Assert.InRange(ui.FindAll(n => n.TestIdentifier == "native-row").Count, 1, 70);
             ui.Click("native-next");
             ui.Type("native-filter", "scope-31020");

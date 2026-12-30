@@ -2,7 +2,7 @@ namespace Forehold.Desktop;
 
 internal sealed partial class Shell
 {
-    abstract class ReviewDialog : Component
+    abstract class ReviewDialog : ModalDialog
     {
         ContentDialogOperation? operation;
         bool dismissed;
@@ -35,10 +35,6 @@ internal sealed partial class Shell
 
         protected abstract void OnDismiss();
 
-        protected override void OnUnmount()
-        {
-            Dismiss();
-            base.OnUnmount();
-        }
+        protected override void OnRelease() => Dismiss();
     }
 }

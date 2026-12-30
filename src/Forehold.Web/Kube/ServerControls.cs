@@ -59,8 +59,10 @@ internal sealed partial class Shell
                 Button(Chinese ? "已保存路径" : "Saved paths", LoadCatalog),
                 Button(Words.Preview, PreviewConfig).TestId("preview")).Gap(8),
             Show(() => ConfigPaths.Length > 0 && Preview == null, () =>
-                List(() => ConfigPaths, p => p, p => Hit(Text(p).MaxLines(1).ToolTip(p).Height(32),
-                    () => ResetImport(p))).ItemExtent(32).Height(() => Math.Min(4, ConfigPaths.Length) * 32)))
+                ListView(() => ConfigPaths, p => p, p => Text(p).MaxLines(1).ToolTip(p))
+                    .ItemHeight(32).Selects(SelectionMode.None).OnItemInvoked(ResetImport)
+                    .TypeAheadText(p => p).AccessibleName(Chinese ? "已保存路径" : "Saved paths")
+                    .Height(() => Math.Min(4, ConfigPaths.Length) * 32)))
             .Enabled(() => !Previewing).Gap(8);
     }
 }

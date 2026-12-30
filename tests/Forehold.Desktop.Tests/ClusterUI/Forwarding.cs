@@ -23,8 +23,7 @@ public sealed partial class Interactions
     {
         s.ActivateBrowser(new ClusterBrowser(io, new(Forward: true), null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
-        ui.Click("nav-Service");
-        ui.Click("use-ns");
+        ChooseKind(ui, "Service");
         Idle(ui, s);
         ui.Click(ui.FindByText("test-00000"));
         ui.Click("k-Forward");
@@ -62,6 +61,7 @@ public sealed partial class Interactions
         ui.Click("preview-action");
         Wait(ui, () => !s.Inspecting);
         Assert.Equal(1000, s.Targets.Count);
+        ui.Expect("forward-target-count").IsVisible();
         var buttons = ui.FindAll(n => n.TestIdentifier == "start-forward");
         Assert.InRange(buttons.Count, 1, 30);
         Assert.NotEmpty(ui.FindAllContainingText("127.0.0.1:65535"));
@@ -77,6 +77,7 @@ public sealed partial class Interactions
         var handle = Assert.Single(s.Forwards);
         Assert.Equal(("127.0.0.1", 65535u, 8080u), (handle.Address, handle.LocalPort, handle.Target.Remote));
         Assert.Empty(s.Targets);
+        ui.Expect("forward-target-count").IsAbsent();
         Assert.Empty(s.LocalPortText);
         Assert.Equal((1, 1, 1, 0), (io.Reads, io.Resolves, io.Starts, io.Stops));
     }

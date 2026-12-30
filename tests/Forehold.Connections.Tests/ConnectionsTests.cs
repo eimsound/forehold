@@ -16,6 +16,11 @@ public class ConnectionsTests
             var profiles = Enumerable.Range(0, 10).Select(i => Profile.Create("/missing", i == 0 ? "A" : "a")).ToArray();
             store.Save(profiles);
             Assert.Equal(profiles, store.Load());
+            var json = File.ReadAllText(path);
+            File.WriteAllText(path, json.Replace("\"Id\":", "\"Production\":true,\"Id\":"));
+            Assert.Equal(profiles, store.Load());
+            store.Save(store.Load());
+            Assert.DoesNotContain("\"Production\"", File.ReadAllText(path));
             Assert.Null(session.Current);
             Assert.Throws<InvalidDataException>(() => store.Save([profiles[0], profiles[0]]));
             Assert.Throws<ArgumentException>(() => Profile.Create("relative"));

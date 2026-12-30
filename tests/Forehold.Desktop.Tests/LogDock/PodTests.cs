@@ -34,6 +34,7 @@ public sealed class PodTests : IDisposable
         public Task<ManifestResult> ReadManifestAsync(ManifestTarget target) => throw new NotSupportedException();
         public Task<Reply> ReadAsync(Request request)
         {
+            if (request.Resource == "namespaces") return Task.FromResult(new Reply { State = State.Denied });
             Interlocked.Increment(ref Lists);
             var reply = new Reply
             {
@@ -80,7 +81,7 @@ public sealed class PodTests : IDisposable
         var ui = UITest.Mount(terminal == null ? TestWindow(files) :
             new Window("Fixture", new Size(1320, 820), () => new Shell(files, null, null, Language) { PodTerminal = terminal }));
         var s = shell = ui.Find<Shell>();
-        ui.RunUntil(() => s.Ready);
+        ui.RunUntil(() => s.Ready && !s.Connecting);
         api = new(session.Activate(profile, "fixture", "test", "pin")) { Multiple = terminal != null };
         s.ActivateBrowser(new(api, new(ReadYaml: yaml), logs ? text => text : null, TimeProvider.System), "");
         ui.RunUntilIdle();
@@ -131,6 +132,7 @@ public sealed class PodTests : IDisposable
         using var ui = Mount(out var s, out var api, yaml: true);
         ui.Click("k-yaml");
         ui.RunAnimations();
+        ui.RunUntil(() => !ui.Find<Shell.ManifestDialog>().Busy);
         ui.Click("manifest-close");
         ui.Click("namespace");
         ui.Focus("all-ns");
@@ -162,6 +164,12 @@ public sealed class PodTests : IDisposable
         var snapshot = prior.Snapshot.Value!;
         Assert.Equal("TOKEN=hidden", snapshot.GetText(snapshot.KeyAt(0)));
         Assert.Equal("prev output", snapshot.GetText(snapshot.KeyAt(1)));
+        var height = ui.FindByTestId("log-dock").Bounds.Height;
+        ui.Click("log-maximize");
+        Assert.True(ui.FindByTestId("log-dock").Bounds.Height > height);
+        Assert.Same(snapshot, s.ActiveLog?.Snapshot.Value);
+        ui.Click("log-maximize");
+        Assert.Equal(height, ui.FindByTestId("log-dock").Bounds.Height);
         ui.Click("log-back");
         ui.Click("dock-current");
         ui.RunUntil(() => !s.ActiveLog!.Busy.Value);
@@ -172,7 +180,7 @@ public sealed class PodTests : IDisposable
         Assert.Equal(2, api.Logs);
         ui.Click("nav-overview");
         ui.RunUntil(() => s.Readings.ContainsKey(ResourceType.Pods));
-        ui.Click("log-left");
+        ui.Click(ui.FindAll(n => n.TestIdentifier == "log-tab")[0]);
         Assert.Same(prior, s.ActiveLog);
         api.Response = State.Throttled;
         ui.Click(ui.FindAll(n => n.TestIdentifier == "dock-refresh")[0]);
@@ -324,7 +332,7 @@ public sealed class PodTests : IDisposable
         ui.Click("open-log");
         ui.RunUntil(() => api.Logs == 1);
         var tab = Assert.Single(s.LogTabs);
-        ui.Click("log-close");
+        CloseTab(ui, ui.FindByTestId("log-tab"));
         Assert.Empty(s.LogTabs);
         api.Response = State.Unauthorized;
         api.Hold.SetResult();
@@ -348,7 +356,7 @@ public sealed class PodTests : IDisposable
         Assert.True(second.Busy.Value);
         ui.Click("log-cancel");
         api.Hold.SetResult();
-        ui.Click("log-left");
+        ui.Click(ui.FindAll(n => n.TestIdentifier == "log-tab")[0]);
         ui.Click(ui.FindAll(n => n.TestIdentifier == "dock-refresh")[0]);
         ui.RunUntil(() => !first.Busy.Value);
         Assert.NotNull(first.Snapshot.Value);

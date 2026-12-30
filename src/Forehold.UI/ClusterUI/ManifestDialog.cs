@@ -12,7 +12,12 @@ internal sealed partial class Shell
 {
     static string ConfirmChanges => LocalText("Confirm changes?", "确认修改？");
 
-    internal sealed partial class ManifestDialog(Shell shell, ClusterBrowser browser, ResourceItem row) : Component
+    bool MatchesScope(ResourceView view) => !view.Type.Namespaced || ScopeName == view.Namespace;
+
+    static string QualifiedName(string ns, string name, string separator = "/") =>
+        ns == "" ? name : ns + separator + name;
+
+    internal sealed partial class ManifestDialog(Shell shell, ClusterBrowser browser, ResourceItem row) : ModalDialog
     {
         enum Decision { None, DryRun, Save, Discard }
         [State] private partial Decision Confirm { get; set; }
@@ -31,10 +36,11 @@ internal sealed partial class Shell
         CancellationTokenRegistration revoked;
         int version;
 
-        bool Current => IsMounted && shell.Browser == browser && shell.CurrentItem == row &&
+        bool Current => !Released && IsMounted && shell.Browser == browser && shell.CurrentItem == row &&
             SameConnection(shell.Target, browser.Lease.Profile) && !browser.RequiresApproval;
         bool Editable => !Blocked && OffersVerb(row.Type, "update") && Document is { } doc && browser.CanEditManifest(row, doc);
-        string TargetLabel => $"{shell.ConnectionLabel(browser.Lease)} · {row.Type.Kind} {row.Namespace}/{row.Name} · {browser.Lease.Profile.Context} · " +
+        string TargetIdentity => $"{row.Type.Kind} {QualifiedName(row.Namespace, row.Name)}";
+        string TargetLabel => $"{shell.ConnectionLabel(browser.Lease)} · {TargetIdentity} · {browser.Lease.Profile.Context} · " +
             $"resourceVersion {Document?.Target.Revision ?? row.Revision}";
         string TargetText
         {
@@ -42,21 +48,20 @@ internal sealed partial class Shell
             {
                 var lease = browser.Lease;
                 return $"{shell.ConnectionLabel(lease)} · {lease.Profile.Context} · {shell.Review?.Context.Server ?? lease.Endpoint}\n" +
-                    $"{row.Type.GroupVersion} · {row.Type.Kind} {row.Namespace}/{row.Name}\n" +
+                    $"{row.Type.GroupVersion} · {TargetIdentity}\n" +
                     $"UID {row.Uid} · resourceVersion {Document?.Target.Revision ?? row.Revision}";
             }
         }
 
-        protected override void OnUnmount()
+        protected override void OnRelease()
         {
             revoked.Unregister();
             browser.CloseManifest(Document);
             if (Draft != null) Draft.TextChanged -= Changed;
             shell.Saving = false;
-            base.OnUnmount();
         }
 
-        void Close() => WindowHost?.RemoveOverlay(this);
+        void Close() => CloseOverlay();
 
         void RequestClose()
         {
@@ -178,7 +183,7 @@ internal sealed partial class Shell
         {
             _ = shell.AgeVersion;
             return Current && shell.IsActiveWorkspace && shell.window.IsOnScreen &&
-                shell.View is { IsCurrent: true } view && shell.ScopeName == view.Namespace &&
+                shell.View is { IsCurrent: true } view && shell.MatchesScope(view) &&
                 Document is { } doc && browser.CanSubmitManifest(row, doc);
         }
 
@@ -225,7 +230,7 @@ internal sealed partial class Shell
                 Outcome = state == KState.Uncertain ? Words.SubmissionUnknown :
                     YamlText("Submitted. Check the returned YAML and verify rollout separately.",
                         "已提交，请核对服务器返回的 YAML，并另行验证发布情况。");
-                shell.Notice = Words.VerifyUid($"{browser.Lease.Profile.Context} · {row.Type.Kind} {row.Namespace}/{row.Name} · UID {row.Uid}", Outcome);
+                shell.Notice = Words.VerifyUid($"{browser.Lease.Profile.Context} · {TargetIdentity} · UID {row.Uid}", Outcome);
             }
             if (!Current) return;
             if (state == KState.Submitted && result.Document is { } next)
@@ -317,9 +322,9 @@ internal sealed partial class Shell
             {
                 if (Confirm == Decision.Save && !ReadyToSave()) DismissSave();
             });
-            window.Post(() => { if (IsMounted && Document == null && !Busy) _ = Open(); });
+            shell.uiContext.Post(state => { if (IsMounted && Document == null && !Busy) _ = Open(); }, null);
             revoked = browser.Lease.Lifetime.Register(() => window.Post(Expired));
-            return Column(Column(
+            return DialogSurface(Column(
                 Row(Text(() => Editable ? Words.EditYAML : ReadYamlLabel).FontSize(20).FontWeight(600).Grow(),
                     Text(Words.Unsaved).Color(ThemeColors.Caution).Visible(() => Dirty),
                     ActionIcon(I.Dismiss20Regular, Words.CloseYAML, RequestClose).Enabled(() => !Busy).TestId("manifest-close"))
@@ -330,8 +335,7 @@ internal sealed partial class Shell
                         .Enabled(() => !Busy).Gap(8).AlignItems(Align.Center)).Grow() : Editor()))
                 .Width(() => Math.Min(1120, window.Size.Width * .95f)).Height(() => Math.Min(820, window.Size.Height * .92f))
                 .Padding(18).Gap(8).Background(Paper).CornerRadius(9).FontSize(13))
-                .AlignItems(Align.Center).Justify(Justify.Center).Background(Color.Hex(0x000000).WithAlpha(.4f))
-                .FocusScope(contain: true).AccessibleName("Kubernetes YAML")
+                .AccessibleName("Kubernetes YAML")
                 .Semantics(s => s.Role(SemanticRole.Dialog).Modal())
                 .Shortcut(new(Key.Escape), RequestClose)
                 .Shortcut(new(Key.FromNamed(NamedKey.F8)), () => _ = Diagnose())

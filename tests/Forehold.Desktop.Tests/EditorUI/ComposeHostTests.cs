@@ -80,9 +80,8 @@ public sealed partial class DialogTests
     {
         var shell = ui.Find<Shell>();
         ui.RunUntil(() => shell.Ready);
-        ui.Click("connect");
         ui.RunUntil(() => !shell.Connecting && !shell.Loading && !shell.Filtering);
-        ui.Click("nav-Projects");
+        ChooseSection(ui, Section.Projects);
         ui.RunUntil(() => !shell.Loading && !shell.Filtering);
         ui.Click(ui.FindByText("store"));
         shell.ComposeFactory = (_, _) => host;
@@ -173,10 +172,10 @@ public sealed partial class DialogTests
         ui.Click("yaml-test");
         ui.Click("yaml-close");
         Assert.True(host.Pending.IsCancellationRequested);
-        host.Prepared.SetResult();
-        ui.RunUntilIdle();
-        Assert.False(dialog.IsMounted);
         Assert.False(ui.Find<Shell>().Saving);
+        host.Prepared.SetResult();
+        ui.RunAnimations();
+        Assert.False(dialog.IsMounted);
         Assert.Equal(1, host.Disposals);
         Assert.Equal(0, host.Tests);
     }

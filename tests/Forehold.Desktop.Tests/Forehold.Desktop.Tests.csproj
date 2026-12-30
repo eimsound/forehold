@@ -11,7 +11,7 @@
     <ProjectReference Include="../../src/Forehold.Desktop/Forehold.Desktop.csproj" />
     <ProjectReference Include="../../src/Forehold.Client/Forehold.Client.csproj" />
     <Compile Include="../../src/Forehold.Web/Engine/WebTerminal.cs;../../src/Forehold.Web/Engine/WebEngineStream.cs" LinkBase="Terminal" />
-    <PackageReference Include="Fuju.Testing" Version="0.1.0-preview.36" />
+    <PackageReference Include="Fuju.Testing" Version="0.1.0-preview.38" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0"/>
     <PackageReference Include="xunit" Version="2.9.3"/>
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2"/>

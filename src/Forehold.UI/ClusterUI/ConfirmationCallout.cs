@@ -19,8 +19,9 @@ internal static class ConfirmationCallout
                 Text(question).FontSize(13).FontWeight(600).Focusable().TestId(testId + "-question"),
                 AccentButton(Words.Confirm.Trim(), confirm).MinWidth(88).Enabled(ready).TestId(testId))
                 .AlignItems(Align.Center).Gap(12).Padding(14).MinWidth(140).Style(FlyoutStyles.Presenter);
-            return Column(body, Canvas(ctx => Pointer(ctx, popup)).Height(8))
+            var surface = Column(body, Canvas(ctx => Pointer(ctx, popup)).Height(8))
                 .AlignItems(Align.Stretch).AccessibleName(question).Semantics(s => s.Role(SemanticRole.Dialog));
+            return look.AnimateFlyout(surface, popup);
         }, new PopupOptions
         {
             Anchor = anchor, Direction = PopupDirection.Above, Align = PopupAlign.Center,

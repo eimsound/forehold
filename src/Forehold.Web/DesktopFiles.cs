@@ -40,5 +40,9 @@ internal sealed partial class DesktopFiles
 
     public Appearance Preferences() => AppearanceSettings();
 
+    static readonly Setting<string> Pages = AppSettings.String("workspace-pages");
+    internal string ReadPages() => Pages.Value;
+    internal void SavePages(string json) => Pages.Value = json;
+
     public void Save(Appearance value) => PreferencesJson.Value = value.Encode();
 }

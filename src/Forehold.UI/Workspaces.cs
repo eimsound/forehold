@@ -1,5 +1,5 @@
 using Forehold.Connections;
-using Fuju.Accessibility;
+using Fuju.Styling;
 
 namespace Forehold.Desktop;
 
@@ -35,8 +35,7 @@ internal sealed partial class Shell
 
     bool BlocksTabChange => Saving || Dispatching || EngineSubmitting;
     static string Separate => Chinese ? "在独立工作区打开" : "Open separately";
-    static string CloseTab => Chinese ? "关闭工作区" : "Close workspace";
-    string TabLabel => Target is { } p ? $"{number}  {(p.Production ? Words.ProductionPrefix : "")}{Name(p)}"
+    string TabLabel => Target is { } p ? $"{number}  {Name(p)}"
         : $"{number}  {Words.Workspace}";
 
     void RememberFocus()
@@ -53,7 +52,7 @@ internal sealed partial class Shell
             return false;
         }
         if (!Remember(window.FocusedNode)) Remember(WindowHost?.LastFocused);
-        strip = openTab = null;
+        openTab = null;
     }
 
     void RestoreFocus() => window.Post(() =>
@@ -82,7 +81,7 @@ internal sealed partial class Shell
         // Construct in the host scope, never in the initiating event handler's scope.
         Shell Create(Profile? profile) => owner.Run(() => new Shell(files, fixture, startup, language)
         {
-            family = this, number = ++serial, Environments = Active.Environments,
+            family = this, number = ++serial, pages = Active.pages, Environments = Active.Environments,
             Options = Active.Options, Target = profile, Ready = true
         });
 
@@ -112,6 +111,7 @@ internal sealed partial class Shell
             {
                 Active.RememberFocus();
                 Active = target;
+                target.RememberPage();
             }
             return true;
         }
@@ -131,6 +131,7 @@ internal sealed partial class Shell
             if (others.Length == 0) others = [Create(fallback)];
             if (affected.Contains(Active))
                 Active = others[Math.Min(Array.IndexOf(Tabs, Active), others.Length - 1)];
+            Active.RememberPage();
             if (others.Length == 1) Active.strip = null;
             Tabs = others;
         }
@@ -210,11 +211,7 @@ internal sealed partial class Shell
         Target is { } target && SameConnection(target, lease.Profile) ? target :
         Environments.FirstOrDefault(p => SameConnection(p, lease.Profile)) ?? lease.Profile;
 
-    string ConnectionLabel(SessionLease lease)
-    {
-        var profile = LiveProfile(lease);
-        return (profile.Production ? Words.ProdPrefix : "") + Name(profile);
-    }
+    string ConnectionLabel(SessionLease lease) => Name(LiveProfile(lease));
 
     // Block edits that could silently retire a live listener. Stop it in its owning tab first.
     internal static bool SameConnection(Profile? current, Profile? next) =>
@@ -249,13 +246,15 @@ internal sealed partial class Shell
         if (!IsActiveWorkspace) return;
         var live = LiveWorkspaces;
         bool Changed(Profile? p) => p != null && !profiles.Any(candidate => SameConnection(p, candidate));
+        if (previous != null && (Changed(previous) || previous.PreferredNamespace != next?.PreferredNamespace)
+            && pages.Pages.Remove(previous.Id)) SavePages();
         var affected = live.Where(s => Changed(s.Target)).ToArray();
         foreach (var shell in live)
         {
             shell.Environments = profiles;
             if (profiles.FirstOrDefault(p => SameConnection(shell.Target, p)) is { } updated)
                 shell.Target = updated;
-            if (shell == this || Changed(shell.editing)) shell.EndConnection();
+            if (shell == this || Changed(shell.editing)) shell.EndConnection(animate: shell == this);
         }
         Screen = Surface.Workspace;
         var fallback = next ?? profiles.FirstOrDefault();
@@ -272,24 +271,44 @@ internal sealed partial class Shell
         {
             Disconnect();
             Target = fallback;
+            OpenRequested = true;
         }
+        else if (!retired && next == Target && !Connected && !Connecting) OpenRequested = true;
     }
 
     void OpenSeparately(Profile profile) => family?.Open(this, profile);
 
-    Node WorkspaceTabs() => Show(() => family != null && family.Active == this && family.Tabs.Length > 1, () =>
-        strip = Row(For(() => family!.Tabs, s => s, s =>
-            Row(Row(Icon(I.Circle20Filled).Width(8).Height(8)
-                    .Color(() => s.Connected ? ThemeColors.Success : Muted),
-                    Text(() => s.TabLabel).MaxLines(1).Grow()).Padding(8, 0).Gap(6).Height(32).AlignItems(Align.Center)
-                    .Selectable(() => s == this, () => ActivateWorkspace(s), enterSelects: true)
-                    .Role(SemanticRole.Tab).Hover(style => style.Background(ThemeColors.HoverFill))
-                    .FocusVisible(style => style.FocusVisual()).Grow().TestId($"workspace-{s.number}")
-                    .ToolTip(() => Text(() => s.Target is { } p ? $"{Name(p)} · {Description(p)}" : Words.Workspace)),
-                ActionIcon(I.Dismiss20Regular, CloseTab, () => _ = family!.CloseAsync(s))
-                    .TestId($"workspace-close-{s.number}"))
-            .AlignItems(Align.Center).Grow().Background(s == this ? Tint : Side)
-            .Foreground(s == this ? Blue : ThemeColors.Foreground).CornerRadius(5)))
-            .Padding(6, 2).Gap(4).Height(36).Background(Bar).Role(SemanticRole.TabList).TestId("workspace-tabs")
-            .Enabled(() => family!.CanChange));
+    // TabView owns the strip. Keep the actual workspaces and dock panes in
+    // their keyed For hosts since TabView disposes its content on selection.
+    const float TabStripHeight = TabViewNode.StripTop + TabViewNode.TabHeight;
+
+    static T[] MoveTab<T>(T[] tabs, T tab, int index)
+    {
+        var order = tabs.ToList();
+        if ((uint)index >= order.Count || !order.Remove(tab)) return tabs;
+        order.Insert(index, tab);
+        return [.. order];
+    }
+
+    static void ConfigureTab(Node header, string id, Func<Node> hint) =>
+        header.TestId(id).ToolTip(hint).Transition(StyleProperties.Background, FluentMotion.ButtonBackground);
+
+    Node WorkspaceTabs() => Show(() => family != null && family.Tabs.Length > 1, () =>
+    {
+        var host = family!;
+        return strip = TabView(() => host.Tabs, s => s,
+                s => TabViewItem(Slot(() => s.TabLabel), static () => Row(),
+                    () => { if (IsActiveWorkspace && host.CanChange) _ = host.CloseAsync(s); },
+                    Slot(() => Icon(I.Circle20Filled).Width(8).Height(8)
+                        .Color(() => s.Connected ? ThemeColors.Success : Muted))),
+                () => host.Active, s => ActivateWorkspace(s),
+                move: (s, index) =>
+                {
+                    if (IsActiveWorkspace && host.CanChange) host.Tabs = MoveTab(host.Tabs, s, index);
+                })
+            .ItemContainer((s, header) => ConfigureTab(header, $"workspace-{s.number}",
+                () => Text(() => s.Target is { } p ? $"{Name(p)} · {Description(p)}" : Words.Workspace)))
+            .Height(TabStripHeight).Background(Bar).TestId("workspace-tabs")
+            .Enabled(() => host.CanChange);
+    });
 }

@@ -10,35 +10,71 @@ internal sealed partial class Shell
         "True" => Words.Yes, "False" => Words.No, "Unknown" => Words.Unknown, _ => status
     };
 
-    Node SummaryPanel(ResourceItem item) => Column(
-        Row(SummaryButton(SummaryTab.Facts, Local("Facts", "详情")),
-            SummaryButton(SummaryTab.Owners, Local("Links", "引用")),
-            Show(() => RelatedReads.Supports(item, Relation.Jobs) ||
-                RelatedReads.Supports(item, Relation.Pods) && item.Type.Projection != Projection.Service,
-                () => SummaryButton(SummaryTab.Children, Local("Children", "下属"))),
-            Show(() => item.Type.Projection is Projection.Service or Projection.EndpointSlice or Projection.Replicas
-                or Projection.Pod or Projection.Ingress or Projection.StatefulSet,
-                () => SummaryButton(SummaryTab.Network, Words.Network)),
-            Show(() => RelatedReads.Supports(item, Relation.Events),
-                () => SummaryButton(SummaryTab.Events, Words.Events))).Padding(6, 3).Gap(2),
-        Dynamic(() => SummarySection == SummaryTab.Facts ? FactsPanel(item) : RelatedPanel(item))).Grow();
+    Node SummaryPanel(ResourceItem item)
+    {
+        List<(SummaryTab, string)> tabs = [(SummaryTab.Facts, Local("Facts", "详情")),
+            (SummaryTab.Owners, Local("Links", "引用"))];
+        if (RelatedReads.Supports(item, Relation.Jobs) ||
+            RelatedReads.Supports(item, Relation.Pods) && item.Type.Projection != Projection.Service)
+            tabs.Add((SummaryTab.Children, Local("Children", "下属")));
+        if (item.Type.Projection is Projection.Service or Projection.EndpointSlice or Projection.Replicas
+            or Projection.Pod or Projection.Ingress or Projection.StatefulSet)
+            tabs.Add((SummaryTab.Network, Words.Network));
+        if (RelatedReads.Supports(item, Relation.Events)) tabs.Add((SummaryTab.Events, Words.Events));
+
+        return Column(Row(ClusterTabs("related", tabs, () => SummarySection, tab =>
+                {
+                    if (tab != SummaryTab.Facts) SecretRevealed = false;
+                    SummarySection = tab;
+                }, compact: true))
+                .AlignSelf(Align.Stretch).Background(Side),
+            Dynamic(() => PageEntrance(SummarySection == SummaryTab.Facts ? FactsPanel(item) : RelatedPanel(item)))).Grow();
+    }
 
     Node FactsPanel(ResourceItem item)
     {
-        var revealed = new Signal<bool>(false);
+        // Secret lists normally contain metadata only. Read the selected UID only
+        // after an explicit reveal request, and never reveal a replacement row.
+        void ToggleSecret()
+        {
+            if (CurrentItem != item || Inspecting || !IsActiveWorkspace) return;
+            if (item.RawJson.Length == 0) _ = Reread(item, revealSecret: true);
+            else SecretRevealed = !SecretRevealed;
+        }
         return Column(
-        Show(() => IsSecret(item), () => Button(() => revealed.Value
-            ? LocalText("Hide Secret", "隐藏 Secret") : LocalText("Reveal Secret", "显示 Secret"),
-            () => revealed.Value = !revealed.Value).TestId("secret-toggle")),
+        Show(() => IsSecret(item), () => Button(() => SecretRevealed
+            ? LocalText("Hide Secret", "隐藏 Secret") : LocalText("Reveal Secret", "显示 Secret"), ToggleSecret)
+            .Enabled(() => !Inspecting && (item.RawJson.Length > 0 || item.Uid != "" && OffersVerb(item.Type, "get")))
+            .ToolTip(item.RawJson.Length > 0 ? Words.Details : Words.ReloadByUID).TestId("secret-toggle")),
         Show(() => item.Type.Projection == Projection.Pod, CompareButton),
         Show(() => item.Type.Gvr == ResourceType.Namespaces.Gvr,
             () => Button(Words.ViewPods, () =>
             {
                 if (Fresh(item) && ValidScope(item.Name)) Go(ResourceType.Pods, item.Name);
             }).Enabled(() => Fresh(item) && ValidScope(item.Name))),
-        List(() => ObjectFacts(item, columns, revealed.Value).Select((fact, index) => (fact, index)), x => (x.index, x.fact),
-            x => x.fact.Link is { } link ? LinkRow(item, link) : Fact(new(x.fact.Label, x.fact.Value)))
+        List(() => ObjectFacts(item, KColumns, SecretRevealed).Select((fact, index) => (fact, index)), x => (x.index, x.fact),
+            x => SummaryRow(item, x.fact))
             .SelectionArea().Grow().TestId("k-facts")).Grow();
+    }
+
+    Node SummaryRow(ResourceItem item, SummaryFact fact)
+    {
+        if (fact.Link is { } link) return LinkRow(item, link);
+        var line = new FactLine(fact.Label, fact.Value);
+        if (fact.LabelKey is { Length: > 0 } key && fact.Value.Length <= 384)
+        {
+            // Only metadata.labels can create a query. A printer column or Secret
+            // field with the same display name remains plain, selectable text.
+            return ResourceFact(line, $"k-copy-label-{key}", ($"k-filter-label-{key}", () =>
+            {
+                if (!IsActiveWorkspace || Saving || Loading || Filtering || Dispatching || !Fresh(item)) return;
+                Push(Here() with { Filter = fact.Value, Start = 0, Target = null, IssuesOnly = false });
+                Query = fact.Value;
+                IssuesOnly = false;
+                _ = FilterRows();
+            })).ToolTip(Local("Filter by this label", "按此标签筛选"));
+        }
+        return fact.CopyId == null ? Fact(line) : ResourceFact(line, fact.CopyId);
     }
 
     static bool IsSecret(ResourceItem item) => item.Type is { Group: "", Kind: "Secret" };
@@ -56,7 +92,8 @@ internal sealed partial class Shell
         }
     }
 
-    internal readonly record struct SummaryFact(string Label, string Value, Link? Link = null);
+    internal readonly record struct SummaryFact(string Label, string Value, Link? Link = null,
+        string? CopyId = null, string? LabelKey = null);
 
     static string Parts(params string?[] values) => string.Join(" · ", values.Where(v => !string.IsNullOrEmpty(v)));
     static string FieldValue(string value) => value.Length > 0 ? value : "—";
@@ -69,6 +106,10 @@ internal sealed partial class Shell
         if (projection != Projection.Metadata && Guidance(item) is { } hint)
             yield return new(Local("Check", "排查建议"), hint);
         yield return new(Local("Kind / API", "种类 / API"), Parts(item.Type.Kind, item.Type.GroupVersion));
+        if (projection == Projection.Pod && item.Status != item.Phase)
+            yield return new(Local("Phase", "阶段"), FieldValue(PodPhase(item.Phase)));
+        if (projection == Projection.Metadata && item.Type.Section == Cluster.Section.ApiGroups)
+            foreach (var field in KubeColumn.ServerCells(item)) yield return new(field.Key, FieldValue(field.Value));
         foreach (var entry in Configuration(item, reveal)) yield return entry;
         foreach (var col in fields)
             if (!col.Preview) yield return new(col.Name, col.Show(item));
@@ -85,10 +126,10 @@ internal sealed partial class Shell
                 yield return new(Words.Condition, Parts(condition.Type, ConditionStatus(condition.Status), condition.Reason));
         }
         foreach (var link in References(item, SummaryTab.Owners)) yield return new("", "", link);
-        yield return new("UID", FieldValue(item.Uid));
-        yield return new(Words.ResourceVersion, FieldValue(item.Revision));
+        yield return new("UID", FieldValue(item.Uid), CopyId: "k-copy-uid");
+        yield return new(Words.ResourceVersion, FieldValue(item.Revision), CopyId: "k-copy-version");
         foreach (var l in row.Selector) yield return new(Words.Selector, $"{l.Key}={l.Value}");
-        foreach (var l in row.Labels) yield return new(Words.Label, $"{l.Key}={l.Value}");
+        foreach (var l in row.Labels) yield return new(Words.Label, $"{l.Key}={l.Value}", LabelKey: l.Key);
 
         if (projection == Projection.Metadata) yield break;
         foreach (var c in row.Containers)
@@ -178,7 +219,7 @@ internal sealed partial class Shell
                     }
                     foreach (var route in network.Routes)
                         yield return new(Local("Route", "路由"), Parts(route.Host, route.PathType,
-                            $"{Words.Service} {FieldValue(route.Service)}", route.Port == "" ? null : $"{Words.ServicePort} {route.Port}"));
+                            $"Service {FieldValue(route.Service)}", route.Port == "" ? null : $"{Words.ServicePort} {route.Port}"));
                 }
                 if (row.Network?.Ports.Count is null or 0)
                     foreach (var port in row.Ports) yield return new(Words.Ports, port.ToString());

@@ -165,7 +165,7 @@ public sealed partial class WorkspaceTests : IDisposable
             using (var ui = Mount())
             {
                 var shell = Ready(ui);
-                ui.Click("connect");
+                ViewContainers(ui, shell);
                 Loaded(ui, shell);
                 var lease = shell.Engine!.Lease;
                 ui.Click("settings");
@@ -184,10 +184,11 @@ public sealed partial class WorkspaceTests : IDisposable
             {
                 var shell = Ready(ui);
                 Assert.Equal(choice, shell.Options.Language);
-                ui.ExpectText(chinese ? "Connect" : "连接").IsVisible();
+                Loaded(ui, shell);
+                Assert.NotEmpty(ui.FindAllContainingText(chinese ? "Overview" : "概览"));
                 Assert.NotEmpty(ui.FindAllContainingText(name));
-                Assert.Null(shell.Engine);
-                Assert.Equal(3, calls.Count);
+                Assert.NotNull(shell.Engine);
+                Assert.Equal(6, calls.Count);
             }
         }
         finally { ResetLanguage(); }
@@ -271,6 +272,7 @@ public sealed partial class WorkspaceTests : IDisposable
             Assert.Same(dialog, ui.FindByTestId("connection-dialog"));
         }
         ui.Press(Key.Escape);
+        ui.RunAnimations();
         ui.Expect("connection-dialog").IsAbsent();
         ui.Click("settings");
         ui.Click("add");
@@ -386,7 +388,7 @@ public sealed partial class WorkspaceTests : IDisposable
     }
 
     [Fact]
-    public void ManageWithoutProbing()
+    public void ManageSavedProfileAndReconnectOnStartup()
     {
         using (var ui = Mount())
         {
@@ -402,9 +404,9 @@ public sealed partial class WorkspaceTests : IDisposable
             ui.RunUntil(() => !shell.Saving);
             Assert.Equal(new SocketTarget(SocketKind.Podman), Assert.Single(Files.Load()).Target);
             ui.Click("settings");
-            ui.Click("settings-Theme");
+            ChooseSetting(ui, UiText.Words.Theme);
             Pick(ui, shell, "theme", 2);
-            ui.Click("settings-General");
+            ChooseSetting(ui, UiText.Words.General);
             Pick(ui, shell, "density", 1);
             Assert.Equal(new Appearance(ThemeMode.Dark, true), Files.Preferences());
             Capture(ui, "settings");
@@ -418,7 +420,57 @@ public sealed partial class WorkspaceTests : IDisposable
             ui.Click("confirm-remove");
             ui.RunUntil(() => !shell.Saving);
             Assert.Empty(Files.Load());
-            Assert.Empty(calls);
+            Assert.Null(shell.Target);
+            Assert.NotEmpty(calls);
+        }
+    }
+
+    [Fact]
+    public void LastPageBelongsToTheProfileAcrossRestartsAndReselectReturnsHome()
+    {
+        var first = Seed();
+        var second = Seed("another");
+        using (var ui = Mount())
+        {
+            var shell = Ready(ui);
+            Loaded(ui, shell);
+            Assert.Equal(Section.Overview, shell.Area);
+            ChooseSection(ui, Section.Images);
+            Loaded(ui, shell);
+            ui.Click($"profile-{second.Id}");
+            Loaded(ui, shell);
+            Assert.Equal(Section.Overview, shell.Area);
+            ChooseSection(ui, Section.Volumes);
+            Loaded(ui, shell);
+            Assert.True(ui.Await(shell.CloseAsync()));
+        }
+        using (var ui = Mount())
+        {
+            var shell = Ready(ui);
+            Loaded(ui, shell);
+            Assert.Equal(second, shell.Target);
+            Assert.Equal(Section.Volumes, shell.Area);
+            ui.Click($"profile-{first.Id}");
+            Loaded(ui, shell);
+            Assert.Equal(Section.Images, shell.Area);
+            var session = shell.Engine;
+            ui.Click($"profile-{first.Id}");
+            Loaded(ui, shell);
+            Assert.Equal(Section.Overview, shell.Area);
+            Assert.Same(session, shell.Engine);
+        }
+    }
+
+    [Fact]
+    public void AllTerminalPalettesAlsoStyleTheEditor()
+    {
+        Assert.Equal(TerminalPalette.All.OrderBy(p => p.Name), Appearance.Palettes.OrderBy(p => p.Name));
+        Assert.Equal(Appearance.Palettes.Length + 3, Enum.GetValues<Scheme>().Length);
+        foreach (var scheme in Enum.GetValues<Scheme>())
+        {
+            var theme = new Appearance().CodeTheme(Theme.Light, scheme, 14);
+            Assert.Equal(theme.Get(TerminalTheme.Background), theme.Get(Fuju.Editor.EditorTokens.Background));
+            Assert.Equal(theme.Get(TerminalTheme.Foreground), theme.Get(Fuju.Editor.EditorTokens.Foreground));
         }
     }
 
@@ -428,8 +480,9 @@ public sealed partial class WorkspaceTests : IDisposable
         Seed();
         using var ui = Mount(25000);
         var shell = Ready(ui);
-        Assert.Empty(calls);
-        ui.Click("connect");
+        ViewContainers(ui, shell);
+        Loaded(ui, shell);
+        ui.Click("group-projects");
         Loaded(ui, shell);
         Assert.Equal(25000, shell.Count);
         Assert.Equal(Inventory.PageSize, shell.Page.Length);
@@ -502,7 +555,7 @@ public sealed partial class WorkspaceTests : IDisposable
         ui.RunUntil(() => shell.Activities.Length == 0);
         ui.FindByTestId("tasks-empty");
         ui.Expect("disconnect").IsAbsent();
-        ui.Click("workspace-close-1");
+        RetireOnlyWorkspace(ui);
         Assert.Null(shell.Engine);
         Assert.Empty(shell.Page);
         Assert.Empty(shell.Facts);
@@ -515,20 +568,18 @@ public sealed partial class WorkspaceTests : IDisposable
         Seed();
         using var ui = Mount();
         var shell = Ready(ui);
-        ui.Click("connect");
-        Loaded(ui, shell);
-        ui.Click("nav-Overview");
+        Assert.Equal(Section.Overview, shell.Area);
         Loaded(ui, shell);
         ui.Expect("engine-caption").HasText($"Docker · {UiText.Words.ReadOnly}");
         ui.Expect("overview-access").HasText(UiText.Words.ReadOnly);
         Capture(ui, "overview");
         Assert.Equal(3, shell.Data!.Totals!.Running);
-        ui.Click("nav-Containers");
+        ChooseSection(ui, Section.Containers);
         Loaded(ui, shell);
         ui.Click("running");
         Loaded(ui, shell);
-        Assert.Equal(3, shell.Count);
-        ui.Click("nav-Projects");
+        Assert.Equal(3, shell.Page.Count(r => r.Container != null));
+        ChooseSection(ui, Section.Projects);
         Loaded(ui, shell);
         Assert.Equal(4, Assert.Single(shell.Page).Members!.Length);
         ui.Click(ui.FindByText("store"));
@@ -537,9 +588,9 @@ public sealed partial class WorkspaceTests : IDisposable
         Assert.Equal(Section.Containers, shell.Area);
         Assert.NotNull(shell.Selected);
         Assert.Equal(3, calls.Count);
-        foreach (var section in new[] { "Images", "Networks", "Volumes" })
+        foreach (var section in new[] { Section.Images, Section.Networks, Section.Volumes })
         {
-            ui.Click("nav-" + section);
+            ChooseSection(ui, section);
             Loaded(ui, shell);
             Assert.Single(shell.Page);
         }
@@ -557,15 +608,14 @@ public sealed partial class WorkspaceTests : IDisposable
     }
 
     [Fact]
-    public void PodmanReadsNativeApiOnlyAfterExplicitConnect()
+    public void PodmanAutoConnectsAndReadsItsNativeApi()
     {
         Seed("Podman", SocketKind.Podman);
         using var ui = Mount();
         var shell = Ready(ui);
-        Assert.Empty(calls);
-        ui.Click("connect");
+        ViewContainers(ui, shell);
         Loaded(ui, shell);
-        ui.Click("nav-Pods");
+        ChooseSection(ui, Section.Pods);
         Loaded(ui, shell);
         Assert.Equal("infra", Assert.Single(shell.Page).Cells[0]);
         Assert.Equal(["/v5.0.0/libpod/info", "/v5.0.0/libpod/containers/json", "/v5.0.0/libpod/pods/json"], calls.ToArray());
@@ -577,7 +627,7 @@ public sealed partial class WorkspaceTests : IDisposable
         Seed();
         using var ui = Mount();
         var shell = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, shell);
         Loaded(ui, shell);
         ui.PressShortcut('k');
         ui.Type("command-query", Expected("Settings", "设置"));
@@ -594,7 +644,7 @@ public sealed partial class WorkspaceTests : IDisposable
         Seed();
         using var ui = Mount(0);
         var shell = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, shell);
         Loaded(ui, shell);
         ui.ExpectText(Expected("No items in Containers", "暂无容器")).IsVisible();
 
@@ -615,9 +665,9 @@ public sealed partial class WorkspaceTests : IDisposable
         using var handler = new PendingApi("/images/json");
         using var ui = Mount(handler: () => handler);
         var shell = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, shell);
         Loaded(ui, shell);
-        ui.Click("nav-Images");
+        ChooseSection(ui, Section.Images);
         Assert.True(handler.Sent.Wait(TimeSpan.FromSeconds(3)));
         ui.RunUntil(() => shell.Activities.Length == 1);
         Assert.Equal(Outcome.Running, shell.Activities[0].State);
@@ -648,14 +698,14 @@ public sealed partial class WorkspaceTests : IDisposable
     }
 
     [Fact]
-    public void SwitchingProfilesRevokesInFlightReadAndNeverConnectsReplacement()
+    public void SwitchingProfilesRevokesInFlightReadAndLoadsReplacementOverview()
     {
         Seed();
         var second = Seed("second");
         using var handler = new PendingApi();
-        using var ui = Mount(handler: () => handler);
+        int attempt = 0;
+        using var ui = Mount(handler: () => ++attempt == 1 ? handler : new EngineApi(calls, 4));
         var shell = Ready(ui);
-        ui.Click("connect");
         ui.RunUntil(() => shell.Loading);
         Assert.True(handler.Sent.Wait(TimeSpan.FromSeconds(3)));
         var lease = shell.Engine!.Lease;
@@ -664,8 +714,10 @@ public sealed partial class WorkspaceTests : IDisposable
         Assert.True(handler.Canceled.Wait(TimeSpan.FromSeconds(3)));
         ui.RunUntilIdle();
         Assert.Equal(second, shell.Target);
-        Assert.False(shell.Connecting);
-        Assert.Null(shell.Engine);
+        Loaded(ui, shell);
+        Assert.Equal(second, shell.Engine!.Lease.Profile);
+        Assert.Equal(Section.Overview, shell.Area);
+        Assert.Equal(4, shell.Count);
         Assert.Empty(shell.Page);
         Assert.Empty(shell.Error);
     }
@@ -680,14 +732,60 @@ public sealed partial class WorkspaceTests : IDisposable
         var shell = Ready(ui);
         Assert.Equal(900, shell.Profiles.Length);
         Assert.InRange(ui.FindAll(n => n.TestIdentifier?.StartsWith("profile-") == true).Count, 2, 80);
+        Loaded(ui, shell);
+        var profiles = shell.Profiles;
+        ui.Focus($"profile-{profiles[0].Id}");
+        ui.Press(Key.End);
+        ui.RunAnimations();
+        ui.Expect($"profile-{profiles[^1].Id}").IsFocused();
+        ui.Press(Key.ArrowUp);
+        ui.Expect($"profile-{profiles[^2].Id}").IsFocused();
+        ui.Press(Key.Home);
+        ui.RunAnimations();
+        ui.Expect($"profile-{profiles[0].Id}").IsFocused();
+        Assert.Equal(profiles[0], shell.Target);
+        Assert.Equal(3, calls.Count);
+        ui.Press(Key.ArrowDown);
+        ui.Press(Key.Enter);
+        Loaded(ui, shell);
+        Assert.Equal(profiles[1], shell.Target);
+        Assert.InRange(ui.FindAll(n => n.TestIdentifier?.StartsWith("profile-") == true).Count, 2, 80);
         ui.Click("settings");
-        ui.Click("settings-Connections");
+        ChooseSetting(ui, UiText.Words.Connections);
         Assert.InRange(ui.FindAll(n => n.TestIdentifier?.StartsWith("edit-") == true).Count, 2, 80);
-        Assert.Empty(calls);
+        Loaded(ui, shell);
+        Assert.Equal(6, calls.Count);
     }
 
     [Fact]
-    public void SettingsPagesPersistWithoutProbing()
+    public void EditorPaletteListAndHoverSwatchStayOpaque()
+    {
+        using var ui = Mount();
+        Ready(ui);
+        ui.PressShortcut(',');
+        ChooseSetting(ui, UiText.Words.Theme);
+        ui.Hover("accent-6");
+        ui.RunAnimations();
+        var bounds = UITest.BoundsOf(ui.FindByTestId("accent-6"));
+        var center = ui.Capture()[(int)(bounds.X + bounds.Width / 2), (int)(bounds.Y + bounds.Height / 2)];
+        Assert.True(center.G > center.R && center.G > center.B);
+        ChooseSetting(ui, UiText.Words.Editor);
+        ui.Click("editor-scheme");
+        ui.RunUntilIdle();
+        var popup = Assert.Single(ui.Window.Popups);
+        var surface = popup.TestRenderer.Capture();
+        if (Screenshots is { Length: > 0 } path)
+        {
+            Directory.CreateDirectory(path);
+            surface.Save(Path.Combine(path, "editor-palette.png"));
+        }
+        for (int y = surface.Height / 4; y < surface.Height * 3 / 4; y += 8)
+            Assert.Equal(255, surface[surface.Width / 2, y].A);
+        ui.Press(Key.Escape);
+    }
+
+    [Fact]
+    public void SettingsPagesPersistWithoutReconnecting()
     {
         var profile = Seed();
         using var ui = Mount();
@@ -699,21 +797,22 @@ public sealed partial class WorkspaceTests : IDisposable
         ui.Click("show-issues");
         ui.RunUntil(() => !shell.Saving);
         Assert.False(shell.Options.ShowIssues);
-        ui.Click("settings-Theme");
+        ChooseSetting(ui, UiText.Words.Theme);
         ui.Click("accent-6");
         ui.RunUntil(() => !shell.Saving);
         Capture(ui, "settings-theme");
-        ui.Click("settings-Fonts");
+        ChooseSetting(ui, UiText.Words.Fonts);
         Pick(ui, shell, "mono-font", 8);
+        ui.RunAnimations();
         ui.Type("mono-font-name", "Test Mono");
         ui.Click("mono-font-apply");
         ui.RunUntil(() => !shell.Saving);
         Capture(ui, "settings-fonts");
-        ui.Click("settings-Editor");
+        ChooseSetting(ui, UiText.Words.Editor);
         Pick(ui, shell, "editor-scheme", 3);
         Pick(ui, shell, "font-size", 5);
         Capture(ui, "settings-editor");
-        ui.Click("settings-Console");
+        ChooseSetting(ui, UiText.Words.ConsoleOptions);
         Pick(ui, shell, "log-scheme", 4);
         Pick(ui, shell, "terminal-scheme", 2);
         Pick(ui, shell, "font-size", 1);
@@ -726,17 +825,17 @@ public sealed partial class WorkspaceTests : IDisposable
             EditorScheme = Scheme.Nord, EditorSize = 16, LogScheme = Scheme.Dracula,
             TerminalScheme = Scheme.Dark, ConsoleSize = 12, LineNumbers = true
         }, Files.Preferences());
-        ui.Click("settings-Shortcuts");
+        ChooseSetting(ui, UiText.Words.Shortcuts);
         ui.FindByText(Expected("Review terminal access (eligible targets only)", "核对终端访问权限（仅限符合条件的目标）"));
         ui.FindByText("S");
         Capture(ui, "settings-shortcuts");
-        ui.Click("settings-Connections");
+        ChooseSetting(ui, UiText.Words.Connections);
         Capture(ui, "settings-connections");
         ui.Click($"remove-{profile.Id}");
         ui.Click("confirm-remove");
         ui.RunUntil(() => !shell.Saving);
         Assert.Empty(Files.Load());
-        Assert.Empty(calls);
+        Assert.Equal(3, calls.Count);
     }
 
     [Fact]
@@ -776,8 +875,7 @@ public sealed partial class WorkspaceTests : IDisposable
 
         using var ui = UITest.Mount(TestWindow(Files));
         var shell = Ready(ui);
-        Assert.Empty(calls);
-        ui.Click("connect");
+        ViewContainers(ui, shell);
         Loaded(ui, shell);
         ui.Await(fixture);
         Assert.Equal(["HEAD /_ping HTTP/1.1", "GET /version HTTP/1.1", "GET /v1.45/containers/json?all=true HTTP/1.1"],
@@ -785,7 +883,7 @@ public sealed partial class WorkspaceTests : IDisposable
         Assert.Empty(shell.Page);
         ui.ExpectText(Expected("No items in Containers", "暂无容器")).IsVisible();
         ui.Expect("engine-caption").HasText("Docker · Unix");
-        ui.Click("nav-Overview");
+        ChooseSection(ui, Section.Overview);
         ui.Expect("overview-access").HasText(Expected("Direct access", "直接操作"));
         var lease = shell.Engine!.Lease;
         Assert.True(lease.ReadOnly);
@@ -800,7 +898,7 @@ public sealed partial class WorkspaceTests : IDisposable
         Files.Save(new Appearance(ThemeMode.Dark, true));
         using var ui = Mount(500);
         var shell = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, shell);
         Loaded(ui, shell);
         var table = ui.FindByTestId<TableViewNode<ResourceRow, ResourceRow>>("table");
         Assert.Equal(30, table.RowExtent);
@@ -814,7 +912,7 @@ public sealed partial class WorkspaceTests : IDisposable
         ui.Press(Key.Enter);
         Loaded(ui, shell);
         Assert.Equal(Surface.Workspace, shell.Screen);
-        Assert.Single(shell.Page);
+        Assert.Single(shell.Page, r => r.Container != null);
         ui.Click(ui.FindByText("api-00412"));
         var selected = shell.Selected;
         Assert.NotNull(selected);
@@ -837,11 +935,13 @@ public sealed partial class WorkspaceTests : IDisposable
         Seed();
         using var ui = Mount(handler: () => new Denied());
         var shell = Ready(ui);
-        ui.Click("connect");
         ui.RunUntil(() => !shell.Connecting);
         Assert.Null(shell.Engine);
         Assert.Null(shell.Data);
         Assert.Contains(Expected("denied", "拒绝"), shell.Error);
+        ui.Expect("retry-connection").IsVisible();
+        ui.Click("edit-connection");
+        ui.Expect("path").IsVisible();
         Assert.Empty(ui.FindAllContainingText("sensitive"));
     }
 
@@ -857,8 +957,10 @@ public sealed partial class WorkspaceTests : IDisposable
         Assert.Contains(other, Files.Load());
         Assert.Contains(edited, Files.Load());
         using var ui = Mount();
-        Assert.Equal(edited, Assert.Single(Ready(ui).Profiles));
-        Assert.Empty(calls);
+        var shell = Ready(ui);
+        Loaded(ui, shell);
+        Assert.Equal(edited, shell.Engine!.Lease.Profile);
+        Assert.Equal(3, calls.Count);
     }
 
     [Fact]

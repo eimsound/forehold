@@ -10,7 +10,6 @@ internal sealed partial class Shell
     [State] internal partial string DraftName { get; set; } = "";
     [State] internal partial string DraftPath { get; set; } = "";
     [State] internal partial SocketKind DraftKind { get; set; }
-    [State] internal partial bool Production { get; set; }
     [State] internal partial bool Removing { get; set; }
     [State] internal partial string FormError { get; set; } = "";
 
@@ -24,7 +23,6 @@ internal sealed partial class Shell
         DraftName = current.Label ?? "";
         DraftPath = current.LocalPath ?? "";
         DraftKind = current.Target is SocketTarget socket ? socket.Kind : SocketKind.Docker;
-        Production = current.Production;
         FormError = "";
         Removing = false;
         if (!IsEngineSocket(current)) { SelectSource(SourceFor(current)); return; }
@@ -45,7 +43,7 @@ internal sealed partial class Shell
                 if (name.Length is 0 or > 80 || DraftPath.Length > 1024 ||
                     (name + DraftPath).Any(c => char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format))
                     throw new ArgumentException();
-                next = new(previous?.Id ?? Guid.NewGuid(), DraftPath, null, new SocketTarget(DraftKind), name, Production);
+                next = new(previous?.Id ?? Guid.NewGuid(), DraftPath, null, new SocketTarget(DraftKind), name);
             }
             catch (ArgumentException)
             {
@@ -73,9 +71,9 @@ internal sealed partial class Shell
     static Node RadioRow(string name, Func<RadioGroup, Node[]> choices) =>
         Row(choices(new RadioGroup())).Gap(18).Role(SemanticRole.RadioGroup).AccessibleName(name);
 
-    Node PageHeader(string title) => Row(Title(title).Grow(),
+    Node PageHeader(string title) => Row(Text(title).FontSize(20).FontWeight(600).Grow(),
         ActionIcon(I.Dismiss20Regular, Words.BackToWorkspace, () => Screen = Surface.Workspace).TestId("return"))
-        .Height(44).Padding(16, 0).AlignItems(Align.Center);
+        .Height(52).Padding(16, 0).AlignItems(Align.Center);
 
     Node SocketEditor() => Column(ScrollView(Column(
             Text(Words.ReferenceWarning).Wrap().Color(Muted),
@@ -91,7 +89,6 @@ internal sealed partial class Shell
             TextField(() => DraftPath, value => DraftPath = value).Header(Words.UnixSocketPath).MaxLength(1024)
                 .Placeholder(() => DraftKind == SocketKind.Docker ? "/run/docker.sock" : "/run/user/1000/podman/podman.sock")
                 .AlignSelf(Align.Stretch).TestId("path"),
-            CheckBox(Words.MarkAsProduction, () => Production, value => Production = value),
             Show(() => editing != null && (Removing || DraftPath != editing.LocalPath || editing.Target != new SocketTarget(DraftKind)), () => Caption(Words.DisconnectWarning)),
             Spacer()).Gap(13).Padding(start: 24, end: 24, bottom: 8)).Grow(),
         Column(Show(() => FormError.Length != 0, () => Text(() => FormError).Wrap().Color(ThemeColors.Critical)),
@@ -131,6 +128,7 @@ internal sealed partial class Shell
         {
             filter = new(Area == Section.Overview ? Words.FilterContainers : Words.FilterCurrentList, Label(Area).Title, I.Search20Regular, () =>
             {
+                LogsMaximized = false;
                 Screen = Surface.Workspace;
                 if (Area == Section.Overview) Navigate(Section.Containers);
                 Query = CommandQuery;

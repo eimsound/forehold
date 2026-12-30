@@ -191,6 +191,27 @@ public sealed class TerminalTests
     }
 
     [Fact]
+    public async Task FindRemainsLocalAndEscapeReturnsFocusWithoutSendingInput()
+    {
+        using var lease = new CancellationTokenSource();
+        var peer = new Duplex();
+        await using var session = await peer.Open(lease.Token);
+        using var ui = UITest.Mount(() => session.View(new()));
+        var terminal = ui.Find<TerminalNode>();
+        ui.Click(terminal);
+        ui.Press('f', OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control | KeyModifiers.Shift);
+        Assert.True(ui.FindByTestId("terminal-find").IsFocused);
+        ui.Type("local-only");
+        ui.RunUntil(() => ui.FindAll(n => n.TestIdentifier == "terminal-no-match").Count == 1);
+        ui.Press(Key.Escape);
+        Assert.True(terminal.IsFocused);
+        ui.Expect("terminal-no-match").IsAbsent();
+        ui.Press('f', KeyModifiers.Control);
+        ui.RunUntil(() => peer.Sent.Length > 0);
+        Assert.Equal("\x06", peer.Sent);
+    }
+
+    [Fact]
     public async Task RevocationUnblocksBackpressureAndClosesMountedView()
     {
         using var lease = new CancellationTokenSource();

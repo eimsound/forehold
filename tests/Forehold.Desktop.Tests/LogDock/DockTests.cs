@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Net;
 using Forehold.Connections;
 using Fuju;
+using Fuju.Fluent;
+using Fuju.Platform;
 using Fuju.Testing;
 using Xunit;
 
@@ -69,7 +71,8 @@ public sealed class DockTests : IDisposable
         });
         var s = shell = ui.Find<Shell>();
         ui.RunUntil(() => s.Ready);
-        ui.Click("connect");
+        ViewContainers(ui, s);
+        ui.Click("group-projects");
         ui.RunUntil(() => !s.Connecting && !s.Loading && !s.Filtering);
         ui.RunUntilIdle();
         Assert.Empty(s.Error);
@@ -85,6 +88,61 @@ public sealed class DockTests : IDisposable
     }
 
     [Fact]
+    public void MaximizedDockUsesBackBeforeHistoryAndDisablesForward()
+    {
+        using var ui = Mount(out var s);
+        ui.Click(ui.FindByText(s.Page[0].Cells[0]));
+        ui.Press('l');
+        Loaded(ui, s);
+        ui.Click("back");
+        ui.Click("back");
+        Assert.Equal(Section.Overview, s.Area);
+        Assert.Equal(0, s.Position);
+        ui.Expect("back").IsDisabled();
+        ui.Expect("forward").IsEnabled();
+
+        ui.Click("log-maximize");
+        ui.Expect("back").IsEnabled();
+        ui.Expect("forward").IsDisabled();
+        ui.Press(Key.ArrowRight, KeyModifiers.Alt);
+        ui.Expect("log-resize").IsHidden();
+        ui.Expect("back").IsEnabled();
+        ui.Expect("forward").IsDisabled();
+        ui.Click("back");
+        ui.Expect("log-resize").IsVisible();
+        ui.Expect("back").IsDisabled();
+        ui.Expect("forward").IsEnabled();
+        ui.Click("forward");
+        Assert.Equal(Section.Containers, s.Area);
+    }
+
+    [Fact]
+    public void TasksAndPaletteFilterRestoreNormalDockHeight()
+    {
+        using var ui = Mount(out var s);
+        ui.Click(ui.FindByText(s.Page[0].Cells[0]));
+        ui.Press('l');
+        Loaded(ui, s);
+        ui.Click("log-maximize");
+        ui.Click("dock");
+        Assert.True(s.LogsCollapsed);
+        ui.Click("logs-toggle");
+        ui.RunAnimations();
+        ui.Expect("log-resize").IsVisible();
+        ui.Expect("filter").IsVisible();
+
+        ui.Click("log-maximize");
+        ui.PressShortcut('k');
+        ui.Fill("command-query", "no-such-container");
+        ui.Press(Key.Enter);
+        ui.RunUntil(() => !s.Filtering);
+        Assert.Equal("no-such-container", s.Query);
+        Assert.Empty(s.Page);
+        ui.Expect("log-resize").IsVisible();
+        ui.Expect("filter").IsVisible();
+    }
+
+    [Fact]
     public void ReviewedProfilesKeepSnapshotsWithinOneLease()
     {
         if (OperatingSystem.IsWindows()) return;
@@ -93,15 +151,15 @@ public sealed class DockTests : IDisposable
         var context = Profile.ForTarget(new DiscoveredTarget(EngineSource.DockerContext, "colima",
             "unix://" + new Uri(Path.Combine(dir.FullName, "fixture.sock")).AbsolutePath,
             EngineProvider.Colima, EnginePrivilege.Unknown));
-        files.Change(null, remote);
         files.Change(null, context);
+        files.Change(null, remote);
         using var ui = UITest.Mount(TestWindow(files, () => fixture));
         var s = ui.Find<Shell>();
         ui.RunUntil(() => s.Ready);
         ui.Click($"profile-{context.Id}");
         ui.Expect("connect").IsAbsent();
-        Assert.Empty(fixture.Calls);
-        ui.Click("remote-authorize");
+        ViewContainers(ui, s);
+        ui.Click("group-projects");
         ui.RunUntil(() => !s.Connecting && !s.Loading && !s.Filtering);
         Assert.Equal(context, s.Engine!.Lease.Profile);
         ui.Click(ui.FindByText(s.Page[0].Cells[0]));
@@ -114,8 +172,8 @@ public sealed class DockTests : IDisposable
         Loaded(ui, s);
         var tab = Assert.Single(s.LogTabs);
         var calls = fixture.Calls.Count;
-        ui.Click("nav-Overview");
-        ui.Click("nav-Projects");
+        ChooseSection(ui, Section.Overview);
+        ChooseSection(ui, Section.Projects);
         ui.RunUntil(() => !s.Loading && !s.Filtering);
         ui.Click(ui.FindByText("store"));
         ui.Expect("compose-editor").IsVisible();
@@ -127,9 +185,10 @@ public sealed class DockTests : IDisposable
         Assert.True(tab.Lease.Lifetime.IsCancellationRequested);
         Assert.Null(tab.Snapshot.Value);
         Assert.Empty(s.LogTabs);
-        Assert.Null(s.Engine);
-        ui.Expect("connect").IsAbsent();
-        Assert.Equal(calls, fixture.Calls.Count);
+        ui.RunUntil(() => !s.Connecting && !s.Loading);
+        Assert.Equal(remote, s.Engine!.Lease.Profile);
+        Assert.Equal(Section.Overview, s.Area);
+        Assert.Equal(calls + 3, fixture.Calls.Count);
     }
 
     [Fact]
@@ -137,6 +196,7 @@ public sealed class DockTests : IDisposable
     {
         using var ui = Mount(out var s);
         s.Options = s.Options with { LineNumbers = true };
+        ui.RunUntilIdle();
         ui.Click(ui.FindByText(s.Page[0].Cells[0]));
         ui.Press('l');
         Assert.Single(s.LogTabs);
@@ -144,6 +204,29 @@ public sealed class DockTests : IDisposable
         var first = s.ActiveLog!;
         var log = ui.Find<LogView>();
         Assert.True(log.Bounds.Height >= 70);
+        var initialHeight = log.Bounds.Height;
+        ui.Click("log-maximize");
+        Assert.True(log.Bounds.Height > initialHeight);
+        ui.PressShortcut('k');
+        ui.Expect("command-query").IsVisible();
+        Assert.False(log.IsEffectivelyVisible);
+        ui.Press(Key.Escape);
+        Assert.Same(log, ui.Find<LogView>());
+        Assert.True(log.Bounds.Height > initialHeight);
+        ui.PressShortcut(',');
+        ui.Expect("settings-navigation").IsVisible();
+        ui.Press(Key.Escape);
+        Assert.Same(log, ui.Find<LogView>());
+        Assert.True(log.Bounds.Height > initialHeight);
+        ui.Focus("dock-lines");
+        ui.PressShortcut('f');
+        Assert.True(ui.FindByTestId("dock-filter").IsFocused);
+        ui.Type("first");
+        ui.Click("dock-clear");
+        Assert.Empty(log.Query);
+        ui.Click("log-maximize");
+        Assert.Equal(initialHeight, log.Bounds.Height);
+        Assert.Same(log, ui.Find<LogView>());
         ui.Type("dock-filter", "hello");
         ui.RunAnimations();
         Assert.Equal(500, log.MatchCount);
@@ -160,9 +243,15 @@ public sealed class DockTests : IDisposable
         Assert.True(first.Paused.Value);
         ui.Click("open-log");
         Assert.Single(s.LogTabs);
-        var grip = ui.FindByTestId("log-resize");
+        var grip = ui.FindByTestId<SplitGripNode>("log-resize");
+        Assert.True(ui.Focus(grip));
+        var previousHeight = ui.FindByTestId("log-dock").Bounds.Height;
+        ui.Press(Key.ArrowDown);
+        Assert.Equal(previousHeight - SplitPanelNode.KeyboardStep, s.LogsHeight);
+        ui.Press(Key.ArrowUp);
+        Assert.Equal(previousHeight, s.LogsHeight);
         ui.Drag(grip, new Point(480, 300));
-        Assert.NotEqual(280, s.LogsHeight);
+        Assert.NotEqual(previousHeight, s.LogsHeight);
         ui.Click("logs-toggle");
         Assert.True(s.LogsCollapsed);
         ui.Click(ui.FindByText(s.Page[1].Cells[0]));
@@ -170,20 +259,33 @@ public sealed class DockTests : IDisposable
         Loaded(ui, s);
         Assert.Equal(2, s.LogTabs.Length);
         Assert.Empty(s.ActiveLog!.Query);
-        ui.Click("log-left");
+        var strip = ui.FindByTestId<KeyedTabViewNode<Shell.LogTab, Shell.LogTab>>("log-strip");
+        var firstHeader = strip.Headers[0];
+        var second = s.ActiveLog;
+        Assert.True(ui.Focus(strip.Headers[1]));
+        ui.Press(Key.Tab, KeyModifiers.Control | KeyModifiers.Shift);
+        Assert.Same(first, s.ActiveLog);
+        ui.Press(Key.Tab, KeyModifiers.Control);
+        Assert.Same(second, s.ActiveLog);
+        ui.Click(firstHeader);
+        Assert.Same(first, s.ActiveLog);
+        Assert.True(ui.Focus(firstHeader));
+        ui.Press(Key.ArrowRight, KeyModifiers.Alt | KeyModifiers.Shift);
+        Assert.Same(first, s.LogTabs[1]);
+        Assert.Same(firstHeader, strip.Headers[1]);
         Assert.Same(first, s.ActiveLog);
         Assert.True(log.IsMounted);
         Assert.True(log.Selection.HasSelection);
         Assert.Equal("hello", log.Query);
         Assert.Empty(log.Filter);
-        ui.Click("nav-Overview");
+        ChooseSection(ui, Section.Overview);
         ui.Click("dock");
         Assert.True(s.LogsCollapsed);
         Assert.True(s.Dock);
         ui.Click("logs-toggle");
         Assert.False(s.Dock);
         Assert.Equal(2, fixture.Reads);
-        ui.Click("workspace-close-1");
+        RetireOnlyWorkspace(ui);
         Assert.Empty(s.LogTabs);
         Assert.Null(first.Snapshot.Value);
         Assert.Empty(first.Query);
@@ -194,10 +296,13 @@ public sealed class DockTests : IDisposable
     public void ProjectExplicitOnlyCancelAndRestartNeverRetargets()
     {
         using var ui = Mount(out var s);
-        ui.Click("nav-Projects");
+        ChooseSection(ui, Section.Projects);
         ui.RunUntil(() => !s.Loading && !s.Filtering);
         ui.Click(ui.FindByText("store"));
         ui.Click("open-log");
+        ui.Type("member-filter", "svc-486");
+        Assert.Single(ui.FindAll(n => n.TestIdentifier == "pick-member"));
+        ui.Click("member-clear");
         var boxes = ui.FindAll(n => n.TestIdentifier == "pick-member");
         Assert.InRange(boxes.Count, 5, 50);
         foreach (var box in boxes.Take(5)) ui.Click(box);
@@ -234,8 +339,9 @@ public sealed class DockTests : IDisposable
     {
         using var ui = Mount(out var s);
         ui.Window.Resize(new Size(800, 560), 1);
-        ui.RunUntilIdle();
+        ui.RunAnimations();
         ui.Click(ui.FindByText(s.Page[0].Cells[0]));
+        ui.RunAnimations();
         ui.Click("open-log");
         Loaded(ui, s);
         ui.Click("dock-only");
@@ -257,11 +363,24 @@ public sealed class DockTests : IDisposable
             Directory.CreateDirectory(Shots);
             ui.Capture().Save(Path.Combine(Shots, "logs-narrow.png"));
         }
-        ui.Click("log-collapse");
+        var toggle = ui.FindByTestId("log-collapse");
+        var dock = ui.FindByTestId("log-dock");
+        var fullHeight = dock.Bounds.Height;
+        ui.Click(toggle);
         Assert.True(s.LogsCollapsed);
-        ui.Click("log-collapse");
+        ui.AdvanceTime(TimeSpan.FromMilliseconds(65));
+        Assert.InRange(dock.Bounds.Height, 37, fullHeight - 1);
+        ui.RunAnimations();
+        Assert.Equal(TabViewNode.StripTop + TabViewNode.TabHeight, dock.Bounds.Height);
+        Assert.Same(toggle, ui.FindByTestId("log-collapse"));
+        ui.Click(toggle);
         Assert.False(s.LogsCollapsed);
-        ui.Click("log-close");
+        ui.AdvanceTime(TimeSpan.FromMilliseconds(65));
+        Assert.InRange(dock.Bounds.Height, 37, fullHeight - 1);
+        ui.RunAnimations();
+        Assert.Equal(fullHeight, dock.Bounds.Height);
+        Assert.Same(replacement, ui.Find<LogView>());
+        CloseTab(ui, ui.FindByTestId("log-tab"));
         Assert.Empty(s.LogTabs);
         ui.Focus("filter");
         ui.Press('l');
@@ -282,6 +401,7 @@ public sealed class DockTests : IDisposable
         for (int i = 1; i <= Shell.TabLimit; i++)
         {
             ui.Click("logs-toggle");
+            ui.RunAnimations();
             ui.Click(ui.FindByText(s.Page[i].Cells[0]));
             ui.Click("open-log");
             Loaded(ui, s);
@@ -289,10 +409,24 @@ public sealed class DockTests : IDisposable
         Assert.Equal(Shell.TabLimit, fixture.Reads);
         Assert.Equal(Shell.TabLimit, s.LogTabs.Length);
         Assert.NotEmpty(s.Notice);
+        ui.Window.Resize(new Size(800, 560), 1);
         ui.RunAnimations();
-        var strip = ui.FindByTestId<ListNode>("log-strip");
-        Assert.Equal(Shell.TabLimit - 1, strip.LastVisibleIndex);
-        Assert.InRange(ui.FindAll(n => n.TestIdentifier == "log-tab").Count, 1, Shell.TabLimit - 1);
+        var strip = ui.FindByTestId<KeyedTabViewNode<Shell.LogTab, Shell.LogTab>>("log-strip");
+        Assert.Equal(Shell.TabLimit - 1, strip.SelectedIndex);
+        Assert.Equal(Shell.TabLimit, strip.Headers.Length);
+        Assert.True(strip.ScrollButtons.Back.IsVisible && strip.ScrollButtons.Forward.IsVisible);
+        Assert.True(strip.Strip.ScrollOffset.X > 0);
+        var last = s.ActiveLog!;
+        var previous = s.LogTabs[^2];
+        var point = UITest.CenterOf(strip.Headers[^1]);
+        ui.Window.Move(point);
+        ui.Window.Down(point, PointerButton.Middle);
+        ui.Window.Up(point, PointerButton.Middle);
+        ui.RunUntilIdle();
+        Assert.Same(previous, s.ActiveLog);
+        Assert.Null(last.Snapshot.Value);
+        Assert.Equal(Shell.TabLimit - 1, s.LogTabs.Length);
+        Assert.Equal(Shell.TabLimit, fixture.Reads);
         ui.Click("logs-close");
         Assert.Empty(s.LogTabs);
     }

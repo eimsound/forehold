@@ -104,7 +104,11 @@ sealed class PodStreamFixture : IDisposable
         if (Workloads != null && request.StartsWith("/apis/apps/v1"))
         {
             var (status, json) = Workloads(line1.Split(' ')[0], request, new string(payload));
-            await tls.WriteAsync(Encoding.UTF8.GetBytes($"HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{json}"), token);
+            try
+            {
+                await tls.WriteAsync(Encoding.UTF8.GetBytes($"HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{json}"), token);
+            }
+            catch (IOException) when (request.Contains("watch=true")) { }
             return;
         }
         if (request.StartsWith("/api/v1/namespaces?"))
@@ -173,6 +177,8 @@ sealed class PodStreamFixture : IDisposable
         {
             "/api/v1" => """{"groupVersion":"v1","resources":[{"name":"pods","kind":"Pod","namespaced":true}]}""",
             "/api/v1/namespaces/other/pods" => """{"kind":"PodList","apiVersion":"v1","metadata":{"resourceVersion":"7"},"items":[]}""",
+            "/apis/apps/v1/namespaces/demo/deployments" => """{"kind":"DeploymentList","apiVersion":"apps/v1","metadata":{"resourceVersion":"7"},"items":[]}""",
+            "/api/v1/namespaces/demo/events" => """{"kind":"EventList","apiVersion":"v1","metadata":{"resourceVersion":"7"},"items":[]}""",
             Pods or "/api/v1/pods" => $$"""{"kind":"PodList","apiVersion":"v1","metadata":{"resourceVersion":"7"},"items":[{{Pod}}]}""",
             Pods + "/web-0" => Changed ? Pod.Replace("cri://current", "cri://next") : Pod,
             Pods + "/web-0/log" => follow ? "消息\npassword=tiny\n" + new string('界', 1500) + "\n" : "snapshot\n",

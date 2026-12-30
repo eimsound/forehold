@@ -65,11 +65,8 @@ internal sealed partial class Shell
             Review = pinned;
             string ns = p.PreferredNamespace ?? pinned.Context.Namespace;
             ActivateBrowser(browser, ns);
-            ScopeName = NamespaceDraft;
-            routes[0] = new(null, ScopeName);
-            // Only an explicit initial connection opens Pods. No default
-            // namespace means the picker opens without issuing a list.
-            if (IsActiveWorkspace && Screen == Surface.Workspace) Go(ResourceType.Pods);
+            // The workspace may be hidden while the connection finishes.
+            OpenRequested = true;
         }
         catch (Exception e)
         {
@@ -90,8 +87,10 @@ internal sealed partial class Shell
         browser.Lease.ThrowIfExpired();
         if (!SameConnection(browser.Lease.Profile, Target) || Target?.Target is not KubeconfigTarget || Browser != null)
             throw new InvalidOperationException();
+        Error = "";
         Browser = browser;
-        NamespaceDraft = ValidScope(suggestion) ? suggestion : "";
+        ScopeName = ValidScope(suggestion) ? suggestion : "";
+        routes[0] = new(null, ScopeName);
         revoked = browser.Lease.Lifetime.Register(() => window.Post(() => Live(browser)));
         BuildSidebar();
     }
@@ -131,27 +130,15 @@ internal sealed partial class Shell
         _ => Words.OperationIncomplete(StatusName(state))
     };
 
-    Node ClusterPanel(Profile p) => Row(
-        Show(() => Options.Navigation, () => Row(Column(Row(Title(Name(p)).Grow().ToolTip(p.Context!),
-                Show(() => p.Production, () => Pill(Words.Production)),
-                ActionIcon(I.MoreHorizontal20Regular, Words.ManageConnection, () => EditCluster(p)).TestId("manage"))
-                .Gap(6).Height(44).Padding(10, 0).AlignItems(Align.Center),
-            HRule(), Show(() => Browser != null, ClusterSidebar, () => Spacer()))
-            .Width(() => window.Size.Width < 1000 ? 188 : 232).Background(Side), VRule())),
-        Show(() => Browser == null, () => ClusterWelcome(p),
-            () => Column(Dynamic(ClusterBody), ForwardStrip(), Show(() => Dock, ActivityDock)).Grow())).Grow();
+    Node ClusterPanel(Profile p)
+    {
+        Node Content() => Show(() => Browser == null, () => ConnectionState(p),
+            () => Column(Dynamic(ClusterBody), ForwardStrip(), Show(() => Dock, ActivityDock)).Grow());
+        return Show(() => Options.Navigation, () => ClusterNavigation(p, Content), Content);
+    }
 
     static Node TrustLine(string label, string value) => Row(Text(label).FontSize(12).Color(Muted).Wrap().Width(114),
         Text(value.Length == 0 ? Words.Unspecified : value).Wrap().Grow().SelectionArea()).Gap(8);
-
-    Node ClusterWelcome(Profile p) => Center(
-        Image(ConnectionMarks.Kubernetes).Width(54).Height(54),
-        Text(Name(p)).FontSize(22).FontWeight(600).MaxLines(2).ToolTip(Name(p)),
-        Caption(p.Context == Name(p) ? "Kubernetes" : $"Kubernetes · {p.Context}").ToolTip(p.Context!),
-        Show(() => Error != "", () => Text(() => Error).Wrap().Color(ThemeColors.Critical)),
-        Row(Show(() => Connecting, () => Button(Words.CancelConnection, DisconnectActive).TestId("cancel-open"),
-                () => AccentButton(Words.Connect, () => OpenCluster(p)).TestId("connect")),
-            SubtleButton(Words.ConnectionDetails, ShowSessionDetails).Enabled(() => !Connecting)).Gap(8));
 
     static Node ClusterIdentity(ClusterReview review)
     {

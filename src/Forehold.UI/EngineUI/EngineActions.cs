@@ -36,8 +36,9 @@ internal sealed partial class Shell
         _ => true
     };
 
-    Node WriteButton(RuntimeAction action, ResourceRow? row = null)
+    Node WriteButton(RuntimeAction action, ResourceRow? row = null, bool inline = false)
     {
+        var title = ActionName(action);
         var hint = action switch
         {
             RuntimeAction.Start => EngineText("Requires a created or stopped container", "需要已创建或已停止的容器"),
@@ -45,16 +46,62 @@ internal sealed partial class Shell
             RuntimeAction.DeleteExited => EngineText("Stop the container first", "请先停止容器"),
             RuntimeAction.DeleteForce => EngineText("Requires running, paused or restarting. Removes writable layer, keeps volumes.",
                 "需要运行中、暂停或重启状态。删除可写层，保留卷。"),
-            _ => ActionName(action)
+            _ => title
         };
-        return Button(ActionName(action), () => OpenWrite(action, row))
-            .ToolTip(() => Text(BindWrites()?.Allows(action) == true ? hint : Words.WriteRestricted))
-            .Foreground(action is RuntimeAction.DeleteExited or RuntimeAction.DeleteForce or RuntimeAction.RemoveImage
-                ? ThemeColors.Critical : ThemeColors.Foreground)
+        var icon = action switch
+        {
+            RuntimeAction.Start or RuntimeAction.Create => I.Play20Regular,
+            RuntimeAction.Stop => I.Stop20Regular,
+            RuntimeAction.Restart => I.ArrowClockwise20Regular,
+            _ => I.Delete20Regular
+        };
+        void Invoke()
+        {
+            if (inline) Select(row);
+            OpenWrite(action, row);
+        }
+        var button = action switch
+        {
+            RuntimeAction.DeleteForce => SubtleButton(title, Invoke),
+            RuntimeAction.RemoveImage => Button(title, Invoke),
+            RuntimeAction.Pull or RuntimeAction.Create when !inline => AccentButton(title, Invoke),
+            _ => ActionIcon(icon, title, Invoke).Padding(5)
+        };
+        if (action is RuntimeAction.DeleteExited or RuntimeAction.DeleteForce or RuntimeAction.RemoveImage)
+            button.Foreground(() => button.IsEffectivelyEnabled ? ThemeColors.Critical : FluentColors.TextFillColorDisabled);
+        return button.ToolTip(() => Text(BindWrites()?.Allows(action) != true ? $"{title} · {Words.WriteRestricted}" :
+                !Applicable(action, row?.Container?.State) || action == RuntimeAction.DeleteForce ? $"{title} · {hint}" : title))
             .Enabled(() => BindWrites()?.Allows(action) == true && Applicable(action, row?.Container?.State)
                 && ActiveWrite is not { IsDismissed: false } && !EngineSubmitting
                 && !Filtering && !Loading && !Saving && !Inspecting && Data != null && Error.Length == 0)
-            .TestId($"write-{action}");
+            .TestId(inline ? $"inline-{action}" : $"write-{action}");
+    }
+
+    Node RowActions(ResourceRow row, Section area)
+    {
+        Node Open() => ActionIcon(I.PanelRightExpand20Regular, Words.Details, () => Select(row)).Padding(5).TestId("row-details");
+        Node Logs() => LogButton(() =>
+        {
+            Select(row);
+            if (Selected != row) return;
+            if (row.Members != null) PickingLogs = row;
+            else OpenEngineLog(row);
+        }, "row-logs").Padding(5).Enabled(() => !Inspecting && !Filtering);
+        if (row.Container != null)
+            return Row(WriteButton(Applicable(RuntimeAction.Start, row.Container.State)
+                    ? RuntimeAction.Start : RuntimeAction.Stop, row, true),
+                WriteButton(RuntimeAction.Restart, row, true), Logs()).Gap(2).AlignItems(Align.Center);
+        if (area == Section.Images) return Row(WriteButton(RuntimeAction.Create, row, true), CopyIdentity(row), Open()).Gap(2);
+        if (row.Entries != null)
+        {
+            var edit = ActionIcon(I.Edit20Regular, Words.EditYAML, () =>
+            {
+                Select(row);
+                ShowCompose(row, row.Members?.Any(m => Candidate(row, m) && NeedsAttention(m)) == true, false);
+            }).Enabled(() => ComposeSupport != null && !Loading && !Saving && !Filtering).Padding(5).TestId("row-compose");
+            return Row(edit, Show(() => row.Members != null, Logs), Open()).Gap(2);
+        }
+        return Row(CopyIdentity(row), Open()).Gap(4);
     }
 
     Node? EngineActions(ResourceRow row)
@@ -63,10 +110,12 @@ internal sealed partial class Shell
             return Row(WriteButton(RuntimeAction.Create, row), WriteButton(RuntimeAction.RemoveImage, row))
                 .Gap(8).AlignSelf(Align.Start).Padding(12, 6);
         if (row.Container == null) return null;
-        return Column(Row(WriteButton(RuntimeAction.Start, row), WriteButton(RuntimeAction.Stop, row),
-                WriteButton(RuntimeAction.Restart, row)).Gap(6),
-            Row(WriteButton(RuntimeAction.DeleteExited, row), WriteButton(RuntimeAction.DeleteForce, row)).Gap(6))
-            .Gap(6).Padding(12, 6);
+        return Row(WriteButton(RuntimeAction.Start, row), WriteButton(RuntimeAction.Stop, row),
+                WriteButton(RuntimeAction.Restart, row), VRule().Height(18),
+                WriteButton(RuntimeAction.DeleteExited, row), WriteButton(RuntimeAction.DeleteForce, row),
+                Show(() => row.Container.ManagedBy != ContainerManager.None, () =>
+                    Caption(Management(row.Container)).ToolTip(Management(row.Container)).Grow()))
+            .Gap(6).Padding(12, 4).AlignItems(Align.Center);
     }
 
     void OpenWrite(RuntimeAction action, ResourceRow? row)
@@ -84,8 +133,13 @@ internal sealed partial class Shell
             _ = ActiveWrite.RunDirect();
             return;
         }
-        ReviewDialog.Present($"{host.Kind} · {ActionName(action)}",
-            () => ActiveWrite = new WriteReview(this, host, Area, Selected, action, host.Begin(action, row)));
+        if (WindowHost is not { } windowHost) return;
+        windowHost.RootScope.Run(() =>
+        {
+            var review = ActiveWrite = new WriteReview(this, host, Area, Selected, action, host.Begin(action, row));
+            try { windowHost.ShowOverlay(review, modal: true); }
+            catch { review.Revoke(); throw; }
+        });
     }
 
     static void CheckDisplay(string text, int limit)

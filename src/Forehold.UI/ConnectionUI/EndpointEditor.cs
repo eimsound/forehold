@@ -14,7 +14,6 @@ internal sealed partial class Shell
     {
         SocketKind Kind { get => selection.Value; set => selection.Value = value; }
         [State] private partial string Alias { get; set; } = old?.Label ?? "";
-        [State] private partial bool Prod { get; set; } = old?.Production == true;
         [State] private partial string Address { get; set; } = old?.Target switch
         {
             DiscoveredTarget d => d.Endpoint,
@@ -85,7 +84,7 @@ internal sealed partial class Shell
                 {
                     var label = Alias.Trim();
                     profile = new(old?.Id ?? Guid.NewGuid(), "", null, BuildTarget(),
-                        label == "" ? null : label, Prod, old?.PreferredNamespace);
+                        label == "" ? null : label, old?.PreferredNamespace);
                     if (!SafeReference(profile)) throw new ArgumentException();
                 }
                 catch (ArgumentException)
@@ -186,7 +185,6 @@ internal sealed partial class Shell
                 .Wrap().Color(Muted).TestId("endpoint-policy"),
             Fields(),
             Field("alias", Words.DisplayName, () => Alias, v => Alias = v, max: 80),
-            CheckBox(Words.MarkAsProduction, () => Prod, v => Prod = v),
             Show(() => old != null, () => Text(Words.DisconnectWarning).Wrap().Color(Muted)))
             .Gap(12).Padding(start: 24, end: 24, bottom: 16)).Grow(),
             HRule(), Column(

@@ -190,12 +190,18 @@ internal sealed partial class Shell
 
         protected override Node Build()
         {
-            var list = List(() => Choices, c => c.Run, c =>
-                Hit(Row(Glyph(c.Icon), Column(Title(c.Title), Caption(c.Hint)).Gap(2).Grow())
-                    .Gap(10).AlignItems(Align.Center).Height(52).Padding(10, 0).CornerRadius(6)
-                    .Background(() => Choices.ElementAtOrDefault(Cursor) == c ? Tint : ClearFill), () => Run(c))
-                    .ToolTip(c.Title + "\n" + c.Hint).TestId(c.Result is int id ? $"cached-{id}" : "command"))
-                .ItemExtent(52).Grow().TestId("command-list");
+            var results = ListView(() => Choices, c => c.Run, c =>
+                    Row(Glyph(c.Icon), Column(Title(c.Title), Caption(c.Hint)).Gap(2).Grow())
+                        .Gap(10).AlignItems(Align.Center))
+                .ItemHeight(52).TypeAheadText(c => c.Title)
+                .Selects(() => Choices.ElementAtOrDefault(Cursor)?.Run, key =>
+                {
+                    if (key != null && Array.FindIndex(Choices, item => item.Run == key) is >= 0 and var i) Cursor = i;
+                })
+                .ItemContainer((c, row) => row.ToolTip(c.Title + "\n" + c.Hint)
+                    .TestId(c.Result is int id ? $"cached-{id}" : "command"))
+                .OnItemInvoked(Run).AccessibleName(Words.SearchResourcesAndCommands).Grow();
+            var list = results.Items.TestId("command-list");
             // Fuju flushes in creation order. Track both values after the list's
             // source so even a replacement with the same count is reconciled first.
             CommandItem[]? previous = null;
@@ -239,7 +245,7 @@ internal sealed partial class Shell
             shell.window.Post(() => { if (shell.IsActiveWorkspace && search.IsMounted) search.Focus(); });
             return Column(search, Row(Caption(Insight("Cached only · no host verification", "仅查缓存 · 未核实宿主机")).Grow(),
                     Text(() => StatusText).FontSize(12).Color(Muted).LiveRegion().TestId("command-status")).Gap(6),
-                list, HRule(), Caption(PaletteKeys)).Gap(8).Padding(18)
+                results, HRule(), Caption(PaletteKeys)).Gap(8).Padding(18)
                 .Width(() => Math.Min(700, shell.window.Size.Width - 86)).AlignSelf(Align.Center).Grow();
         }
     }

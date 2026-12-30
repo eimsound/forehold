@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Http;
 using System.Text.Json.Nodes;
 using Xunit;
 
@@ -56,9 +57,11 @@ public partial class WebKubeTests
     {
         if (Environment.GetEnvironmentVariable("FOREHOLD_MANIFEST_ENVTEST") != "1") return;
         var file = Environment.GetEnvironmentVariable("FOREHOLD_KUBECONFIG")!;
-        await using var f = new Fixture(file, context: Environment.GetEnvironmentVariable("FOREHOLD_ADMIN_CONTEXT")!);
+        var admin = Environment.GetEnvironmentVariable("FOREHOLD_ADMIN_CONTEXT")!;
+        await using var f = new Fixture(file, context: admin);
+        await using var otherEditor = new Fixture(file, context: admin);
         await using var limited = new Fixture(file);
-        foreach (var client in new[] { f, limited })
+        foreach (var client in new[] { f, otherEditor, limited })
         {
             await EnableYaml(client);
         }
@@ -92,7 +95,12 @@ public partial class WebKubeTests
         Assert.Equal("Expired", (string?)(await f.Call("save-yaml", retired))["state"]);
         var denied = await Open(limited);
         Assert.Equal("Denied", (string?)(await limited.Call("dry-run-yaml", denied))["state"]);
+        Assert.Equal("Denied", (string?)(await limited.Call("save-yaml", denied))["state"]);
+        Assert.Equal("Expired", (string?)(await limited.Call("save-yaml", denied))["state"]);
+        // The API server checks update permission before it compares resource versions.
+        var stale = await Open(otherEditor);
         var draft = await Open(f);
+        Assert.Equal((string?)draft["revision"], (string?)stale["revision"]);
         await f.Call("close-yaml", new() { ["document"] = (string)retired["document"]! });
         foreach (var key in new[] { "document", "uid", "revision", "kind", "name" })
         {
@@ -118,8 +126,8 @@ public partial class WebKubeTests
         Assert.NotEqual((string?)draft["revision"], (string?)saved["revision"]);
         Assert.NotEqual((string?)draft["document"], (string?)saved["document"]);
         Assert.Equal("Expired", (string?)(await f.Call("save-yaml", draft))["state"]);
-        Assert.Equal("Conflict", (string?)(await limited.Call("save-yaml", denied))["state"]);
-        Assert.Equal("Expired", (string?)(await limited.Call("save-yaml", denied))["state"]);
+        Assert.Equal("Conflict", (string?)(await otherEditor.Call("save-yaml", stale))["state"]);
+        Assert.Equal("Expired", (string?)(await otherEditor.Call("save-yaml", stale))["state"]);
         var actual = Rows(await f.Call("list", list)).Single(r => r.Name == "web");
         Assert.Equal((string?)saved["revision"], actual.Revision);
         Assert.Equal((string?)draft["uid"], actual.Uid);
@@ -139,5 +147,86 @@ public partial class WebKubeTests
         Assert.Equal("Expired", (string?)(await f.Call("save-yaml", draft))["state"]);
         await f.Call("disconnect");
         await f.Reject(409, "read-yaml", lookup);
+    }
+}
+
+public sealed partial class WebAuthTests
+{
+    [Theory]
+    [InlineData("Changed")]
+    [InlineData("Missing")]
+    [InlineData("Conflict")]
+    [InlineData("Submitted")]
+    [InlineData("Watch")]
+    [InlineData("Reset")]
+    public async Task NamespaceManifestRequiresNewEvidenceAfterInvalidation(string outcome)
+    {
+        const string ns = """
+            {"apiVersion":"v1","kind":"Namespace","metadata":{"name":"test","uid":"original","resourceVersion":"7"}}
+            """;
+        var updated = ns.Replace("\"7\"", "\"8\"");
+        await using var api = new PodApi();
+        api.Custom = async http =>
+        {
+            var req = http.Request;
+            if (req.Query["watch"] == "true")
+            {
+                if (outcome == "Reset") http.Response.StatusCode = 410;
+                else await http.Response.WriteAsync($$"""{"type":"MODIFIED","object":{{updated}}}""");
+                return;
+            }
+            if (req.Path == "/api/v1/namespaces/test" && outcome == "Missing")
+                http.Response.StatusCode = 404;
+            await http.Response.WriteAsync(req.Path.Value switch
+            {
+                "/api/v1/namespaces" => $$"""{"metadata":{"resourceVersion":"7"},"items":[{{ns}}]}""",
+                "/api/v1/namespaces/test/pods" => """{"metadata":{"resourceVersion":"7"},"items":[]}""",
+                "/api/v1/namespaces/test" when outcome == "Changed" => ns.Replace("original", "other"),
+                "/api/v1/namespaces/test" when outcome == "Conflict" || req.Method == "PUT" => updated,
+                "/api/v1/namespaces/test" => ns,
+                _ => throw new InvalidOperationException()
+            });
+        };
+        var profile = await api.Start(Path.Combine(root, "config"));
+        var issuer = new CaptureIssuer();
+        await using var gateway = new KubeGateway(new ServerProfiles(new([profile])), issuer);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var review = await gateway.Handle("review", StreamReview(profile), deadline.Token);
+        async Task<JsonObject> Call(string action, JsonObject request, string expected = "Ok")
+        {
+            request["lease"] = (string)review["lease"]!;
+            var result = await gateway.Handle(action, request, deadline.Token);
+            Assert.Equal(expected, (string?)result["state"]);
+            return result;
+        }
+        await Call("approve", new());
+        var list = new JsonObject { ["group"] = "", ["version"] = "v1", ["resource"] = "namespaces",
+            ["scope"] = "Cluster", ["namespace"] = "" };
+        var page = await Call("list", list);
+        // Switching resources must leave the picker's evidence intact.
+        await Call("list", new() { ["group"] = "", ["version"] = "v1", ["resource"] = "pods",
+            ["scope"] = "Namespace", ["namespace"] = "test" });
+        var target = new JsonObject { ["group"] = "", ["version"] = "v1", ["resource"] = "namespaces",
+            ["kind"] = "Namespace", ["namespace"] = "", ["name"] = "test", ["uid"] = "original",
+            ["revision"] = "7", ["approved"] = true };
+        if (outcome is "Watch" or "Reset")
+        {
+            list["watchId"] = (string)page["watchId"]!;
+            list["cursor"] = "";
+            await Call("subscribe", list);
+            await using var source = issuer.Source;
+            Assert.True((await source.ReadAsync(new byte[8192], deadline.Token)).Count > 0);
+        }
+        else if (outcome == "Submitted")
+        {
+            var doc = await Call("read-yaml", target);
+            target["document"] = (string)doc["document"]!;
+            target["yaml"] = (string)doc["yaml"]!;
+            await Call("save-yaml", target, outcome);
+        }
+        else await Call("read-yaml", target, outcome);
+        var requests = api.Requests;
+        await Call("read-yaml", target, "Expired");
+        Assert.Equal(requests, api.Requests);
     }
 }

@@ -47,7 +47,7 @@ internal sealed partial class KubeGateway
         if (state is State.Changed or State.Expired or State.Missing)
         {
             StopWatch(saved);
-            if (namespaces) namespaceWatch = null;
+            if (namespaces) { namespaceWatch = null; namespaceObservation = null; }
             else
             {
                 watch = null;
@@ -94,18 +94,20 @@ internal sealed partial class KubeGateway
         if (action == "subscribe") return await Subscribe(owner, query, request, namespaces, ct);
         if (action == "check-changes") return await CheckChanges(owner, query, request, namespaces, ct);
         bool replace = (action is "list" or "metrics") && !namespaces;
-        if (action == "list" && namespaces) { StopWatch(namespaceWatch); namespaceWatch = null; }
+        if (action == "list" && namespaces)
+        {
+            StopWatch(namespaceWatch);
+            namespaceWatch = null;
+            namespaceObservation = null;
+        }
         if (replace || action == "lookup") { StopWatch(watch); watch = null; selection = null; pending = null; }
-        if (replace || action is "lookup" or "detail")
+        bool observeResource = replace || action is "lookup" or "detail";
+        if (observeResource)
         {
             ForgetWorkload();
             ForgetStreams(action == "detail");
             if (action == "detail" && (query.Group, query.Version, query.Resource) == ("", "v1", "pods"))
                 podPage?.Pods.Remove((query.Namespace, query.Name));
-        }
-        bool observe = replace || namespaces && action == "list" || action is "lookup" or "detail";
-        if (observe)
-        {
             if (action == "detail") { detailObservation = null; baseline = null; handle = null; }
             else ForgetYaml();
         }
@@ -138,7 +140,7 @@ internal sealed partial class KubeGateway
                 else watch = saved;
                 result["watchId"] = check.WatchId;
             }
-            if (observe) RememberYaml(query, reply);
+            if (observeResource || namespaces && action == "list") RememberYaml(query, reply);
             if (replace) Remember(query, reply);
         }
         return result;

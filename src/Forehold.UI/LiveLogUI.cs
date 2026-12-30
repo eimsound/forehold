@@ -103,18 +103,19 @@ internal sealed partial class Shell
                 $"已淘汰 {lost} 行 · 保留 {count} 行 · 仅新输出 · 分享前请核对");
         }
         return Column(
-            Row(Title(tab.Title).MaxWidth(() => window.Size.Width * .28f).ToolTip(() => Text(() => LogIdentity(tab)).Wrap().MaxWidth(480)),
-                Text(Status).Grow().MaxLines(1).ToolTip(() => Text(Status)).TestId("live-status"),
+            Row(Icon(I.Circle20Filled).Width(8).Height(8)
+                    .Color(() => tab.Ended.Value ? Muted : tab.Paused.Value ? ThemeColors.Caution : ThemeColors.Success),
+                Text(Status).Grow().MaxLines(1).ToolTip(() => Text(Status)).FontWeight(600).LiveRegion().TestId("live-status"),
                 Show(() => !tab.Ended.Value, () => Row(
                     CheckBox(DockText("Pause collection", "暂停采集"), () => tab.Paused.Value, value =>
                     {
                         feed.Pause(value);
                         tab.Paused.Value = feed.Paused;
                     }).TestId("live-pause"),
-                    SubtleButton(DockText("Stop", "停止"), feed.Stop).TestId("live-stop")).AlignItems(Align.Center)))
+                    Button(DockText("Stop", "停止"), feed.Stop).TestId("live-stop")).AlignItems(Align.Center).Gap(10)))
                 .AlignItems(Align.Center).Gap(8),
-            Text(Retention).FontSize(12).MaxLines(1).Color(Muted).TestId("live-retention"),
+            Text(Retention).FontSize(12).MaxLines(1).Color(Muted).ToolTip(() => Text(Retention)).TestId("live-retention"),
             new TailViewer(this, feed.View, "dock-lines", 128, tab, feed).Grow())
-            .Padding(12, 3).Gap(3).Grow().Visible(() => ActiveLog == tab && !LogsCollapsed);
+            .Padding(12, 3).Gap(3).Grow().Visible(() => ActiveLog == tab);
     }
 }

@@ -31,8 +31,44 @@ internal sealed partial class Shell
         }
     }
 
+    internal enum NativeField { Name, State, Metric, Id }
+
     internal sealed record NativeTable(Sheet Kind, ReadState State, Observation[] Rows, CliState? CliFailure = null)
     {
+        // Sort the complete filtered snapshot before paging. Never reorder the observations
+        // behind palette results, which address the original snapshot by position.
+        internal Observation[] Ordered(string query, NativeField[] fields, TableViewSort order, CancellationToken token)
+        {
+            var rows = Filter(query, token);
+            if (order.Count == 0) return rows;
+            static ulong? Number(Observation row) => row.Source switch
+            {
+                Usage u => u.WorkingSetBytes,
+                NodeImage image => image.Bytes,
+                TaskInfo task => task.Pid,
+                Member[] group => (ulong)group.Length,
+                _ => null
+            };
+            var text = StringComparer.OrdinalIgnoreCase;
+            return rows.Order(Comparer<Observation>.Create((a, b) =>
+            {
+                for (int i = 0; i < order.Count; i++)
+                {
+                    var key = order[i];
+                    int result = fields[key.Column] switch
+                    {
+                        NativeField.Id => text.Compare(a.Id, b.Id),
+                        NativeField.State => text.Compare(NativeState(a.State), NativeState(b.State)),
+                        NativeField.Metric when Kind == Sheet.Containers => text.Compare(a.Metric, b.Metric),
+                        NativeField.Metric => Nullable.Compare(Number(a), Number(b)),
+                        _ => text.Compare(a.Name, b.Name)
+                    };
+                    if (result != 0) return key.Descending ? -result : result;
+                }
+                return 0;
+            })).ToArray();
+        }
+
         internal Observation[] Filter(string query, CancellationToken token)
         {
             if (query == "") return Rows;

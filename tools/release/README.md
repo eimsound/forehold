@@ -24,7 +24,7 @@ The script packs a root-owned SquashFS with fixed timestamps. It extracts the im
 
 The Linux build host affects the minimum glibc version. Inspect the extracted executable with `readelf --version-info` and check startup with a clean profile in a graphical session. Windows embeds a manifest and converts the PNG to an ICO on the Windows host. The executable has no Authenticode signature.
 
-Fuju and Fuju.Terminal preview.36 include objects targeting macOS 27. The packaging script probes clang's arm64 macOS 27 target and queries the installed SDK version for the link target if Xcode rejects it. If that query fails, the link target defaults to 26.0. The app still requires macOS 27. Fuju creates the bundle and ICNS. The script adds the in-app PNG to Resources, signs the updated bundle ad hoc and verifies the signature. This preview has no Developer ID signature or notarization.
+Fuju preview.38 and Fuju.Terminal preview.38 include objects targeting macOS 27. The packaging script probes clang's arm64 macOS 27 target and queries the installed SDK version for the link target if Xcode rejects it. If that query fails, the link target defaults to 26.0. The app still requires macOS 27. Fuju creates the bundle and ICNS. The script adds the in-app PNG to Resources, signs the updated bundle ad hoc and verifies the signature. This preview has no Developer ID signature or notarization.
 
 ## Web
 

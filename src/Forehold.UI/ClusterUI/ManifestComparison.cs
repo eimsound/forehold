@@ -18,11 +18,23 @@ internal sealed partial class Shell
         }
         Effect.Start(() => diff.Inline = shell.window.Size.Width < 960);
         shell.window.Post(() => { if (diff.IsMounted) diff.Focus(); });
-        return Column(
-            Row(Caption(comparisonLabel), Caption(EditorStrings.Current.DiffKeys).Grow(),
-                Text($"+ {added}").Color(ThemeColors.Success), Text($"− {removed}").Color(ThemeColors.Critical))
-                .Gap(10).Padding(10, 6).Background(Side),
-            diff.Grow()).Grow();
+        void Move(bool forward)
+        {
+            if (forward) diff.NextChange();
+            else diff.PreviousChange();
+            diff.Focus();
+        }
+        var changes = Row(
+            ActionIcon(I.ChevronUp20Regular, YamlText("Previous change", "上一处更改") + " · Shift+F7", () => Move(false))
+                .TestId("diff-previous"),
+            ActionIcon(I.ChevronDown20Regular, YamlText("Next change", "下一处更改") + " · F7", () => Move(true))
+                .TestId("diff-next")).Enabled(!diff.Hunks.IsEmpty);
+        return PageEntrance(Column(
+            Row(Caption(comparisonLabel).ToolTip(comparisonLabel),
+                Caption(EditorStrings.Current.DiffKeys).Grow().ToolTip(EditorStrings.Current.DiffKeys),
+                Text($"+ {added}").Color(ThemeColors.Success), Text($"− {removed}").Color(ThemeColors.Critical),
+                changes).AlignItems(Align.Center).Gap(10).Padding(10, 3).Background(Side),
+            diff.Grow()).Grow());
     }
 
     static async Task<string?> PickYaml(string title, CancellationToken token)

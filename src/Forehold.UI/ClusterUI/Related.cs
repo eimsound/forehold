@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using Forehold.Desktop.Cluster;
+using Fuju.Accessibility;
 using KState = Forehold.Clusters.State;
 using Reference = Forehold.Clusters.Reference;
 
@@ -14,7 +16,7 @@ internal sealed partial class Shell
     internal readonly Dictionary<Relation, Observation<RelatedRow[]>> Related = [];
     RelatedReads? relatedReads;
     Relation? failedRead;
-    readonly HashSet<string> foldedSets = [];
+    [State] private partial ImmutableHashSet<string> FoldedSets { get; set; } = [];
 
     static string Local(string en, string zh) => Chinese ? zh : en;
 
@@ -23,16 +25,10 @@ internal sealed partial class Shell
         relatedReads?.Retire();
         relatedReads = null;
         Related.Clear();
-        foldedSets.Clear();
+        FoldedSets = [];
         ReadingRelation = failedRead = null;
         SummarySection = SummaryTab.Facts;
     }
-
-    Node SummaryButton(SummaryTab section, string label) =>
-        Hit(Text(label).FontSize(12).Padding(6, 5).CornerRadius(4)
-            .Color(() => SummarySection == section ? Blue : Muted)
-            .Background(() => SummarySection == section ? ThemeColors.HoverFill : ClearFill),
-            () => SummarySection = section).TestId($"related-{section}");
 
     bool Fresh(ResourceItem item)
     {
@@ -58,7 +54,7 @@ internal sealed partial class Shell
             if (!Live(owner) || relatedReads != reads || !view.IsCurrent || !result.IsCurrent || !Fresh(item)) return;
             if (relation == Relation.ReplicaSets)
             {
-                foldedSets.Clear();
+                FoldedSets = [];
                 Related.Remove(Relation.Pods);
             }
             if (item.Type.Projection == Projection.Replicas && relation is Relation.ReplicaSets or Relation.Pods)
@@ -97,28 +93,38 @@ internal sealed partial class Shell
             _ => []
         };
         var available = choices.Where(r => RelatedReads.Supports(item, r)).ToArray();
-        bool Loaded(Relation r) => Related.GetValueOrDefault(r) is { IsStale: false, Value.Length: > 0 };
+        bool Loaded(Relation r)
+        {
+            _ = AgeVersion;
+            return Related.GetValueOrDefault(r) is { IsStale: false, Value.Length: > 0 };
+        }
         bool Ready(Relation r) => r switch
         {
             Relation.Pods when deployment => Loaded(Relation.ReplicaSets),
             Relation.Slices when workload => Loaded(Relation.Pods),
             _ => true
         };
-        var note = tab switch
+        string Note() => tab switch
         {
             SummaryTab.Events => Local("Limited Event history for this UID.", "仅显示该 UID 的有限事件历史。"),
             SummaryTab.Children when RelatedReads.Supports(item, Relation.Jobs) => Local("Jobs by controller UID.", "按控制器 UID 关联 Job。"),
             SummaryTab.Children => Local("Controller UID matches. Check affected Pods first.", "按控制器 UID 关联，优先排查异常 Pod。"),
             SummaryTab.Network when service => item.Data.Selector.Count > 0
-                ? Local("Slices by Service label. Pod selector matches do not imply readiness.", "按服务标签关联切片。匹配选择器的 Pod 不一定就绪。")
+                ? Local("Slices by Service label. Pod selector matches do not imply readiness.", "按 Service 标签关联 EndpointSlice。匹配选择器的 Pod 不一定就绪。")
                 : Local("No projected selector. Inspect slice target references.", "未返回选择器，请核对切片的目标引用。"),
+            SummaryTab.Network when workload && Loaded(Relation.Pods) =>
+                Local("Slices linked by Pod UID.", "按 Pod UID 关联 EndpointSlice。"),
             SummaryTab.Network when workload => Local("Load Pods in Children first. Slices must reference their UIDs.",
                 "请先在下属中读取 Pod。切片需引用其 UID。"),
             SummaryTab.Network when item.Type.Projection == Projection.Pod =>
-                Local("Services by selector. Slices by Pod target UID.", "按选择器匹配服务，按目标 Pod UID 匹配切片。"),
+                Local("Services by selector. Slices by Pod target UID.", "按选择器匹配 Service，按目标 Pod UID 匹配 EndpointSlice。"),
             _ => Local("Projected references. Name-only links open a filtered list.", "已返回的引用。仅有名称时打开筛选后的列表。")
         };
-        var actions = Row().Gap(5);
+        var actions = Row().Gap(5).AlignItems(Align.Center);
+        if (tab == SummaryTab.Network && workload)
+            actions.Add(Show(() => !Ready(Relation.Slices), () =>
+                SubtleButton(Local("View children", "查看下属"), () => SummarySection = SummaryTab.Children)
+                    .TestId("related-view-children")));
         var status = Column().Gap(3);
         foreach (var relation in available)
         {
@@ -140,13 +146,17 @@ internal sealed partial class Shell
         }
         var refs = References(item, tab).ToArray();
         var tree = deployment && tab == SummaryTab.Children;
-        return Column(Text(note).FontSize(12).Color(Muted).Wrap(),
+        // Index before filtering so duplicate references are allowed and surviving
+        // branches keep their focus, scroll anchor and chevron when Pods fold.
+        var links = refs.Concat(RelatedLinks(available, tree)).Select((link, i) => (link, i)).ToArray();
+        return Column(Text(Note).FontSize(12).Color(Muted).Wrap(),
             Show(() => !Fresh(item), () => Text(Words.Reselect).Color(ThemeColors.Caution).Wrap()),
-            actions, status, HRule(),
+            actions, Show(() => ReadingRelation is { } r && available.Contains(r),
+                () => ProgressBar().AccessibleName(Words.Reading)), status, HRule(),
             Show(() => refs.Length == 0 && available.Length == 0, () => Caption(Local("No projected references", "未返回引用"))),
-            List(() => refs.Concat(RelatedLinks(available, tree))
-                    .Select((link, i) => (link, i)), x => x.i, x => LinkRow(item, x.link))
-                .ItemExtent(52).Grow()).Padding(10).Gap(6).Grow();
+            List(() => links.Where(x => !x.link.Nested || !FoldedSets.Contains(x.link.Row!.OwnerUid)),
+                x => x.i, x => LinkRow(item, x.link)).ItemExtent(52).Grow().TestId("related-list"))
+            .Padding(10).Gap(6).Grow();
     }
 
     internal enum ReferenceScope { ByKind, SameNamespace, ClaimNamespace }
@@ -163,7 +173,6 @@ internal sealed partial class Shell
             foreach (var set in Rows(Relation.ReplicaSets))
             {
                 yield return new(set.Id, Relation.ReplicaSets, set, "", Branch: pods.Contains(set.Id.Uid));
-                if (foldedSets.Contains(set.Id.Uid)) continue;
                 foreach (var pod in pods[set.Id.Uid]) yield return new(pod.Id, Relation.Pods, pod, "", Nested: true);
             }
             yield break;
@@ -187,24 +196,24 @@ internal sealed partial class Shell
             if (projection == Projection.CronJob)
                 foreach (var job in row.Targets)
                     if (job.Name != "" && job.Kind is "" or "Job")
-                        yield return new(new("Job", job.Namespace, job.Name, job.Uid), null, null, Local("Active Job", "活跃任务"));
+                        yield return new(new("Job", job.Namespace, job.Name, job.Uid), null, null, Local("Active Job", "活跃 Job"));
             if (item.Node != "" && projection is Projection.Pod or Projection.Replicas or Projection.StatefulSet
                 or Projection.DaemonSet or Projection.Job or Projection.CronJob)
                 yield return Named("Node", "", item.Node, Words.Node);
             if (row.Storage is { } storage && projection is Projection.Claim or Projection.Volume)
             {
                 if (storage.StorageClass != "")
-                    yield return Named("StorageClass", "", storage.StorageClass, Local("Storage class", "存储类"));
+                    yield return Named("StorageClass", "", storage.StorageClass, "StorageClass");
                 if (projection == Projection.Claim && storage.Volume != "")
-                    yield return Named("PersistentVolume", "", storage.Volume, "PV");
+                    yield return Named("PersistentVolume", "", storage.Volume, "PersistentVolume");
                 if (projection == Projection.Volume && storage.Claim is { Name.Length: > 0, Kind: "" or "PersistentVolumeClaim" } claim)
                     yield return new(new("PersistentVolumeClaim", claim.Namespace, claim.Name, claim.Uid),
-                        null, null, "PVC", Scope: ReferenceScope.ClaimNamespace);
+                        null, null, "PersistentVolumeClaim", Scope: ReferenceScope.ClaimNamespace);
             }
         }
         if (tab is not (SummaryTab.Network or SummaryTab.Owners)) yield break;
         if (projection == Projection.StatefulSet && item.Service != "")
-            yield return Named("Service", item.Namespace, item.Service, Words.Service);
+            yield return Named("Service", item.Namespace, item.Service, "Service");
         if (projection == Projection.Ingress && row.Network is { } network)
             foreach (var route in network.Routes)
                 if (route.Service != "")
@@ -245,28 +254,28 @@ internal sealed partial class Shell
         bool Enabled() => Fresh(item) && type != null && id.Name.Length > 0 &&
             (type.Namespaced ? ValidScope(ns) && (id.Namespace == "" || id.Namespace == ns)
                 : link.Scope == ReferenceScope.ByKind && id.Namespace == "")
-#if FOREHOLD_WEB
-
-#endif
             && (link.Source == null || Related.GetValueOrDefault(link.Source.Value) is { IsStale: false });
-        var jump = Hit(Column(Text(title).MaxLines(1).Color(() => Enabled() ? Blue : Muted),
-            Text(text).MaxLines(1).FontSize(12).Color(link.Row?.Issue == true ? ThemeColors.Caution : Muted))
-            .Gap(4).Padding(5).Height(52), () =>
+        var jump = SubtleButton(Slot(() => Column(Text(title).MaxLines(1).Color(() => Enabled() ? Blue : Muted),
+                Text(text).MaxLines(1).FontSize(12).Color(link.Row?.Issue == true ? ThemeColors.Caution : Muted))
+            .Gap(4).AlignSelf(Align.Stretch, Align.Center), Parts(title, text)), () =>
             {
                 if (!Enabled() || link.Source == null && ResolveKind(id.Kind) != type) return;
                 Visit(new(type, type!.Namespaced ? ns : ScopeName, id.Uid == "" ? id.Name : "",
                     Target: id.Uid == "" ? null : new(ns, id.Name, id.Uid)));
-            }).Enabled(Enabled)
+            }).Padding(5).Height(52).Enabled(Enabled)
             .ToolTip(Parts(title, text, link.Row == null || text == id.Uid ? null : id.Uid))
             .TestId($"jump-{id.Kind}-{id.Name}");
-        if (link.Nested) return Row(jump.Grow()).Padding(start: 28);
+        if (link.Nested) return Row(jump.Grow()).Padding(start: 29)
+            .Enter(static s => s.Opacity(0), FluentMotion.ControlFast)
+            .Exit(static s => s.Opacity(0), FluentMotion.ControlFaster);
         if (!link.Branch) return jump;
-        return Row(ActionIcon(foldedSets.Contains(id.Uid) ? I.ChevronRight20Regular : I.ChevronDown20Regular,
-            Local("Toggle Pods", "展开或折叠 Pod"), () =>
-            {
-                if (!foldedSets.Remove(id.Uid)) foldedSets.Add(id.Uid);
-                RelatedVersion++;
-            }).TestId($"toggle-{id.Name}"), jump.Grow()).AlignItems(Align.Center);
+        bool Expanded() => !FoldedSets.Contains(id.Uid);
+        var toggle = Local("Toggle Pods", "展开或折叠 Pod");
+        return Row(SubtleButton(Slot(() => ExpanderChevron(Expanded), $"{toggle} · {id.Name}"),
+                () => FoldedSets = Expanded() ? FoldedSets.Add(id.Uid) : FoldedSets.Remove(id.Uid))
+            .Width(29).Height(29).Padding(0).Semantics(s => s.Expanded(Expanded()))
+            .ToolTip(toggle).TestId($"toggle-{id.Name}"),
+            jump.Grow()).AlignItems(Align.Center);
     }
 
     static string Evidence(RelatedRow row)

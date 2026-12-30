@@ -1,4 +1,6 @@
 using Forehold.Desktop.Cluster;
+using Fuju.Animation;
+using Fuju.Styling;
 
 namespace Forehold.Desktop;
 
@@ -50,6 +52,16 @@ internal sealed partial class Shell
     {
         [State] private partial ResourceRow[] Chosen { get; set; } = [];
 
+        [State] private partial string Query { get; set; } = "";
+
+        IEnumerable<ResourceRow> Members()
+        {
+            var query = Query.Trim();
+            return query == "" ? project.Members! : project.Members!.Where(member =>
+                member.Cells[0].Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                member.Container?.Service?.Contains(query, StringComparison.OrdinalIgnoreCase) == true);
+        }
+
         void Toggle(ResourceRow member, bool check)
         {
             if (!check) Chosen = Chosen.Where(m => m != member).ToArray();
@@ -62,35 +74,33 @@ internal sealed partial class Shell
                 Text(() => $"{Chosen.Length} / {MemberLimit}"),
                 AccentButton(OpenLogLabel, () => shell.OpenEngineLog(project, Chosen))
                     .Enabled(() => Chosen.Length > 0).TestId("open-members")).AlignItems(Align.Center).Gap(6),
-            Caption(DockText("Select individual containers. Only checked replicas will be read.", "请选择容器。仅获取已勾选副本的日志。")),
-            List(() => project.Members!, m => m.Id, m =>
+            Row(TextField(() => Query, value => Query = value)
+                    .Placeholder(DockText("Find a service or container", "查找服务或容器")).MaxLength(128)
+                    .AccessibleName(Words.FilterResources).TestId("member-filter").Grow(),
+                Show(() => Query.Length > 0, () => ActionIcon(I.Dismiss20Regular, Words.ClearFilters,
+                    () => Query = "").TestId("member-clear"))).Gap(4).AlignItems(Align.Center),
+            Caption(DockText("Only selected replicas will be read.", "仅读取已勾选副本的日志。")),
+            Show(() => Query.Length > 0 && !Members().Any(), () => Caption(Words.NoMatchingResources)),
+            List(Members, m => m.Id, m =>
                 Row(CheckBox("", () => Chosen.Contains(m), value => Toggle(m, value))
                         .AccessibleName(m.Cells[0]).TestId("pick-member").Width(28)
                         .Enabled(() => Chosen.Length < MemberLimit || Chosen.Contains(m)),
-                    Title(m.Container?.Service ?? Inventory.Unknown).Grow(), Caption(m.Cells[0]).Grow(),
-                    Caption(EngineState(m.Cells[1]))).Gap(5).Height(36).AlignItems(Align.Center))
-                .ItemExtent(36).Grow().TestId("log-members"))
+                    Column(Title(m.Container?.Service ?? Inventory.Unknown).ToolTip(m.Container?.Service ?? Inventory.Unknown),
+                        Caption(m.Cells[0]).ToolTip(m.Cells[0])).Grow(),
+                    Caption(EngineState(m.Cells[1]))).Gap(8).Height(46).AlignItems(Align.Center)
+                    .Background(() => Chosen.Contains(m) ? Tint : ClearFill)
+                    .Transition(StyleProperties.Background, FluentMotion.ButtonBackground))
+                .ItemExtent(46).Grow().TestId("log-members"))
             .Gap(6).Padding(12).Grow();
     }
-
-    WeakReference<ListNode>? logStrip;
 
     void ActivateLog(LogTab tab, bool collapsed = false)
     {
         if (!Attached(tab)) return;
         if (!collapsed) Dock = false;
+        else LogsMaximized = false;
         ActiveLog = tab;
         LogsCollapsed = collapsed;
-        // The keyed list reconciles its source on the next layout.
-        int frames = 0;
-        window.OnFrameTick(_ =>
-        {
-            if (!IsMounted || ActiveLog != tab || logStrip == null || !logStrip.TryGetTarget(out var list) || !list.IsMounted) return false;
-            int index = Array.IndexOf(LogTabs, tab);
-            if ((uint)index >= list.Count) return ++frames < 2;
-            list.ScrollToIndex(index, ScrollAlignment.Nearest);
-            return false;
-        });
     }
 
     void ToggleLogs()
@@ -115,14 +125,18 @@ internal sealed partial class Shell
         return $"{ConnectionLabel(tab.Lease)} · {tab.Title}\n{source}";
     }
 
-    Node LogHeader(LogTab tab) => Row(
-        Hit(Row(Glyph(tab.Terminal == null ? I.PanelBottom20Regular : I.WindowConsole20Regular, 16),
-                Text(() => (tab.Ended.Value ? "■ " : tab.Busy.Value ? "… " : tab.Paused.Value ? "Ⅱ " : "") + tab.Title)
-                    .MaxLines(1).Grow()).Height(30).AlignItems(Align.Center).Gap(6).Padding(6, 0),
-            () => ActivateLog(tab)).ToolTip(() => Text(() => LogIdentity(tab)).Wrap().MaxWidth(480)).Grow().TestId("log-tab"),
-        ActionIcon(I.Dismiss20Regular, Words.Close + " · " + tab.Title, () => CloseLog(tab)).TestId("log-close"))
-        .Width(218).Height(32).AlignItems(Align.Center).Border(1, () => tab == ActiveLog ? Blue : Line)
-        .Background(() => tab == ActiveLog ? Tint : Side).CornerRadius(4);
+    TabViewItem LogHeader(LogTab tab)
+    {
+        Node Indicator()
+        {
+            if (tab.Busy.Value) return ProgressRing().Width(16).Height(16).AccessibleName(Words.Loading);
+            if (tab.Ended.Value) return Glyph(I.Stop20Regular, 16).Foreground(Muted);
+            if (tab.Paused.Value) return Glyph(I.Pause20Regular, 16).Foreground(ThemeColors.Caution);
+            if (tab.Live.Value != null) return Glyph(I.Record20Regular, 16).Foreground(ThemeColors.Success);
+            return Glyph(tab.Terminal == null ? I.DocumentText20Regular : I.WindowConsole20Regular, 16);
+        }
+        return TabViewItem(tab.Title, static () => Row(), () => CloseLog(tab), Slot(() => Dynamic(Indicator)));
+    }
 
     string LogStatus(LogTab tab)
     {
@@ -144,7 +158,9 @@ internal sealed partial class Shell
         Dynamic(() => tab.Live.Value is { } feed ? LivePane(tab, feed) : SnapshotPane(tab));
 
     Node SnapshotPane(LogTab tab) => Column(
-        Row(Title(tab.Title).MaxWidth(() => window.Size.Width * .28f).ToolTip(() => Text(() => LogIdentity(tab)).Wrap().MaxWidth(480)),
+        Row(Glyph(I.Info20Regular, 16).Foreground(Muted)
+                .ToolTip(tab.Pod == null ? Words.EngineLogsWarning : Words.MergedTailWarning)
+                .AccessibleName(tab.Pod == null ? Words.EngineLogsWarning : Words.MergedTailWarning),
             Text(() => LogStatus(tab)).Color(() => tab.Error.Value != "" ? ThemeColors.Caution : Muted)
                 .MaxLines(1).Grow().ToolTip(() => Text(LogStatus(tab))).LiveRegion().TestId("log-status"),
             Show(() => tab.Busy.Value,
@@ -156,7 +172,7 @@ internal sealed partial class Shell
                         OpenPodLog(item, pod.Container, pod.Previous);
                 }).Enabled(() => !Inspecting).TestId("log-replacement")),
             Show(() => !tab.Ended.Value, () => Row(
-                SubtleButton(DockText("Live", "实时"), () => _ = ReviewLive(tab))
+                Button(DockText("Live", "实时"), () => _ = ReviewLive(tab))
                     .Enabled(() => CanReviewLive(tab) && !tab.Busy.Value && !tab.Paused.Value)
                     .ToolTip(DockText("Requires a current running instance and active reads", "需要当前运行中的实例并启用读取")).TestId("log-live"),
                 CheckBox(DockText("Pause reads", "暂停读取"), () => tab.Paused.Value, paused =>
@@ -166,41 +182,59 @@ internal sealed partial class Shell
                 }).TestId("log-pause"),
                 ActionIcon(I.ArrowSync20Regular, Words.RefreshLogs, () => _ = RefreshLog(tab))
                     .Enabled(() => !tab.Busy.Value && !tab.Paused.Value).TestId("dock-refresh"))
-                .AlignItems(Align.Center))).AlignItems(Align.Center).Gap(8),
-        Caption(tab.Pod == null ? Words.EngineLogsWarning : Words.MergedTailWarning),
+                .Gap(8).AlignItems(Align.Center))).AlignItems(Align.Center).Gap(8),
         Dynamic(() => tab.Snapshot.Value is { } snapshot
             ? new TailViewer(this, snapshot, "dock-lines", 128, tab).Grow()
-            : Center(Text(() => tab.Error.Value).Wrap().Color(Muted))))
-        .Padding(12, 3).Gap(3).Grow().Visible(() => ActiveLog == tab && !LogsCollapsed);
+            : Center(Show(() => tab.Busy.Value, () => ProgressRing().AccessibleName(Words.Loading)),
+                Text(() => tab.Error.Value).Wrap().Color(Muted))))
+        .Padding(12, 3).Gap(3).Grow().Visible(() => ActiveLog == tab);
 
-    float ClampLogs(float value) => Math.Clamp(value, 212, Math.Max(212, window.Size.Height - 320));
+    const float MinimumLogHeight = 212;
+    float MaximumLogHeight => Math.Max(MinimumLogHeight, window.Size.Height - 320);
+    float DockHeight => Math.Clamp(LogsHeight, MinimumLogHeight, MaximumLogHeight);
 
     Node LogDock()
     {
-        var strip = List(() => LogTabs, tab => tab, LogHeader, Orientation.Horizontal).ItemExtent(220).Grow().Height(34).TestId("log-strip");
-        logStrip = new(strip);
-        void Move(int delta)
+        var reveal = Animated.Create(Reactive.Untracked(() => LogsCollapsed ? 0f : 1f));
+        Effect.Start(() =>
         {
-            int next = Array.IndexOf(LogTabs, ActiveLog) + delta;
-            if ((uint)next < LogTabs.Length) ActivateLog(LogTabs[next]);
-        }
-        return Column(
-            Row().AlignSelf(Align.Stretch).Height(6).Background(Line).Hover(s => s.Background(Blue)).Cursor(CursorShape.ResizeRow)
-                .Draggable(e =>
-                {
-                    if (e.Phase == DragPhase.Moved) LogsHeight = ClampLogs(ClampLogs(LogsHeight) - e.Delta.Y);
-                }).TestId("log-resize").Visible(() => !LogsCollapsed),
-            Row(ActionIcon(I.ChevronLeft20Regular, Words.PreviousPage, () => Move(-1))
-                    .Enabled(() => LogTabs.Length > 0 && ActiveLog != LogTabs[0]).TestId("log-left"),
-                strip,
-                ActionIcon(I.ChevronRight20Regular, Words.NextPage, () => Move(1))
-                    .Enabled(() => LogTabs.Length > 0 && ActiveLog != LogTabs[^1]).TestId("log-right"),
-                Show(() => LogsCollapsed, () => ActionIcon(I.ChevronUp20Regular, ExpandLogs, ToggleLogs).TestId("log-collapse"),
-                    () => ActionIcon(I.ChevronDown20Regular, Words.Collapse, ToggleLogs).TestId("log-collapse")),
+            float target = LogsCollapsed ? 0 : 1;
+            if (target == reveal.Target) return;
+            _ = reveal.AnimateTo(target, EffectiveTheme.Get(LogsCollapsed
+                ? ExpanderStyles.CollapseMotion : ExpanderStyles.ExpandMotion));
+        });
+        string CollapseLabel() => LogsCollapsed ? ExpandLogs : Words.Collapse;
+        // A bottom dock opens upwards, the reverse of a top-aligned expander.
+        var toggle = SubtleIconButton(Slot(() => ExpanderChevron(() => LogsCollapsed)), Slot(CollapseLabel), ToggleLogs)
+            .Width(29).Height(29).Semantics(s => s.Expanded(!LogsCollapsed)).TestId("log-collapse");
+        var strip = TabView(() => LogTabs, tab => tab, LogHeader, () => ActiveLog!,
+                tab => { if (tab != ActiveLog) ActivateLog(tab); },
+                move: (tab, index) => LogTabs = MoveTab(LogTabs, tab, index))
+            .ItemContainer((tab, header) => ConfigureTab(header, "log-tab",
+                () => Text(() => LogIdentity(tab)).Wrap().MaxWidth(480)))
+            .StripFooter(Row(Show(() => !LogsCollapsed, () => Dynamic(() =>
+                    ActionIcon(DockMaximized ? I.ArrowMinimize20Regular : I.ArrowMaximize20Regular,
+                        DockMaximized ? DockText("Restore dock", "还原面板") : DockText("Maximize dock", "最大化面板"),
+                        () => LogsMaximized = !LogsMaximized).TestId("log-maximize"))),
+                toggle,
                 ActionIcon(I.Dismiss20Regular, DockText("Close all dock tabs", "关闭全部面板标签页"), CloseLogs).TestId("logs-close"))
-                .Height(35).Padding(6, 0).AlignItems(Align.Center),
-            For(() => LogTabs, tab => tab, LogPane))
-            .Height(() => LogsCollapsed ? 36 : ClampLogs(LogsHeight)).Background(Side)
+                .Padding(6, 0).AlignItems(Align.Center))
+            .Height(TabStripHeight).Background(Bar).TestId("log-strip");
+        const float gripHeight = 9;
+        return Column(
+            SplitGrip(() => DockHeight, height => LogsHeight = height, Orientation.Vertical,
+                    minimum: static () => MinimumLogHeight, maximum: () => MaximumLogHeight, resizesEnd: true)
+                .AlignSelf(Align.Stretch).Height(gripHeight).AccessibleName(DockText("Resize dock", "调整面板高度"))
+                .Transition(StyleProperties.Background, FluentMotion.ButtonBackground).Hover(s => s.Background(Tint))
+                .TestId("log-resize").Visible(() => !LogsCollapsed && !DockMaximized),
+            strip,
+            // Reveal a full-size pane through a clip. A terminal must not send a
+            // remote window-size update on every frame of the transition.
+            Column(For(() => LogTabs, tab => tab, LogPane)).Grow()
+                .Height(() => DockMaximized ? float.NaN : DockHeight - TabStripHeight - gripHeight)
+                .Enabled(() => !LogsCollapsed).Visible(() => !LogsCollapsed || reveal.Value > 0))
+            .Clip().Height(() => DockMaximized ? float.NaN : TabStripHeight + reveal.Value * (DockHeight - TabStripHeight))
+            .Grow(() => DockMaximized ? 1 : 0).Style(TabViewStyles.Content)
             .Visible(() => LogTabs.Length > 0 && Screen == Surface.Workspace).TestId("log-dock");
     }
 }

@@ -1,3 +1,4 @@
+using Fuju.Accessibility;
 using Forehold.Runtime;
 
 namespace Forehold.Desktop;
@@ -31,59 +32,76 @@ internal sealed partial class Shell
 
         protected override Node Build()
         {
+            // Keep the dialog surface and focus scope mounted across asynchronous phase changes.
+            var window = AppWindow.Of(this);
+            var title = $"{host.Kind} · {ActionName(action)}";
+            void Close() => CloseOverlay();
+            var close = Button(Words.Close, Close).Width(148).TestId("write-close");
+            window.Post(() => { if (close.IsMounted) close.Focus(); });
             _ = Identify();
-            return Dynamic(() =>
-            {
-                if (Outcome.Length > 0)
-                    return Text(Outcome).Wrap().FontSize(13).SelectionArea().Width(490).TestId("write-result");
-                if (Status.Length > 0)
-                    return Column(Text(() => Status).Wrap(),
-                        Show(() => shell.EngineSubmitting && !retired, () =>
-                            Button(Words.RequestCancellation, () =>
-                            {
-                                Cancelled = true;
-                                _ = stop.CancelAsync();
-                            }).Enabled(() => !Cancelled).TestId("write-cancel"))).Gap(10);
-
-                var lease = host.Reader;
-                var preview = plan;
-                return Column(
-                    Row(Pill(preview == null ? Words.VerifyTarget : Words.SingleWrite), Text(() => Name(shell.LiveProfile(lease))).Wrap().FontWeight(600).Grow(),
-                        Show(() => shell.LiveProfile(lease).Production, () => Text(Words.Production).Color(ThemeColors.Critical)))
-                        .Gap(8).AlignItems(Align.Center),
-                    SocketFields ? Column(
-                        ReviewField(Words.Socket, lease.Endpoint),
-                        ReviewField(Words.FileFingerprint, pin.Fingerprint),
-                        ReviewField(Words.EngineIdentity, pin.Identity),
-                        ReviewField(Words.Session, lease.Generation.ToString()),
-                        Show(() => action != RuntimeAction.Pull, () =>
-                            ReviewField(ImageAction(action) ? Words.Image : Words.Container, selection!.Cells[0])),
-                        Show(() => ImageAction(action) || action != RuntimeAction.Pull && preview == null, () =>
-                            ReviewField(ImageAction(action) ? Words.ImageID : Words.ContainerID, selection!.Id)))
-                        .Gap(7).SelectionArea().AlignSelf(Align.Stretch) :
-                    ScrollView(Text(WriteEvidence()).FontSize(12).Wrap().SelectionArea().TestId("write-evidence"))
-                        .MaxHeight(178).AlignSelf(Align.Stretch),
-                    HRule(),
-                    Text(action switch
-                    {
-                        RuntimeAction.DeleteExited => Words.DeleteImpact,
-                        RuntimeAction.Restart => Words.RestartImpact,
-                        RuntimeAction.Stop => Words.StopImpact,
-                        RuntimeAction.DeleteForce => EngineText("Force stops the container and deletes its writable layer. Volumes are retained.",
-                            "强制停止容器并删除可写层，保留卷。"),
-                        RuntimeAction.Pull => EngineText("Downloads to the engine host. Tags may change.", "下载到引擎主机，标签可能变化。"),
-                        RuntimeAction.Create when Configure => EngineText("Check bind paths, exposed ports, and startup command.",
-                            "请核对挂载路径、开放端口和启动命令。"),
-                        RuntimeAction.Create => Words.CreateImpact,
-                        RuntimeAction.RemoveImage => EngineText(
-                            "Remove this unused image and its tags from the engine host without force. Parent images are retained.",
-                            "仅在没有容器使用时从引擎主机删除镜像及其标签。不强制删除，保留父镜像。"),
-                        _ => Words.StartImpact
-                    }).Wrap().Color(action is RuntimeAction.DeleteExited or RuntimeAction.RemoveImage ? ThemeColors.Critical : ThemeColors.Caution),
-                    preview == null ? Inputs() : ConfirmPanel(preview))
-                    .Gap(8).Width(490).FontSize(13);
-            });
+            return DialogSurface(Column(
+                Text(title).FontSize(20).FontWeight(600),
+                ScrollView(Body()).MaxHeight(() => window.Size.Height - 170),
+                HRule(), Row(Spacer(), close))
+                .Width(() => Math.Min(544, window.Size.Width - 32)).Gap(14).Padding(22)
+                .Background(Paper).CornerRadius(10).Border(1, Line))
+                .Font(() => shell.Options.Interface).FontSize(13).Provide(UiLocale.Key, UiText.Locale)
+                .AccessibleName(title)
+                .Semantics(s => s.Role(SemanticRole.Dialog).Modal()).Shortcut(new(Key.Escape), Close);
         }
+
+        Node Body() => Dynamic(() =>
+        {
+            if (Outcome.Length > 0)
+                return Text(Outcome).Wrap().FontSize(13).SelectionArea().Width(490).TestId("write-result");
+            if (Status.Length > 0)
+                return Column(Row(ProgressRing().Width(18).Height(18).AccessibleName(Words.Loading),
+                        Text(Status).Wrap().LiveRegion().Grow().TestId("write-status"))
+                        .Gap(8).AlignItems(Align.Center).AlignSelf(Align.Stretch),
+                    Show(() => shell.EngineSubmitting && !retired, () =>
+                        Button(Words.RequestCancellation, () =>
+                        {
+                            Cancelled = true;
+                            _ = stop.CancelAsync();
+                        }).Enabled(() => !Cancelled).TestId("write-cancel"))).Gap(10);
+
+            var lease = host.Reader;
+            var preview = plan;
+            return Column(
+                Row(Pill(preview == null ? Words.VerifyTarget : Words.SingleWrite), Text(() => Name(shell.LiveProfile(lease))).Wrap().FontWeight(600).Grow())
+                    .Gap(8).AlignItems(Align.Center),
+                SocketFields ? Column(
+                    ReviewField(Words.Socket, lease.Endpoint),
+                    ReviewField(Words.FileFingerprint, pin.Fingerprint),
+                    ReviewField(Words.EngineIdentity, pin.Identity),
+                    ReviewField(Words.Session, lease.Generation.ToString()),
+                    Show(() => action != RuntimeAction.Pull, () =>
+                        ReviewField(ImageAction(action) ? Words.Image : Words.Container, selection!.Cells[0])),
+                    Show(() => ImageAction(action) || action != RuntimeAction.Pull && preview == null, () =>
+                        ReviewField(ImageAction(action) ? Words.ImageID : Words.ContainerID, selection!.Id)))
+                    .Gap(7).SelectionArea().AlignSelf(Align.Stretch) :
+                ScrollView(Text(WriteEvidence()).FontSize(12).Wrap().SelectionArea().TestId("write-evidence"))
+                    .MaxHeight(178).AlignSelf(Align.Stretch),
+                HRule(),
+                Text(() => action switch
+                {
+                    RuntimeAction.DeleteExited => Words.DeleteImpact,
+                    RuntimeAction.Restart => Words.RestartImpact,
+                    RuntimeAction.Stop => Words.StopImpact,
+                    RuntimeAction.DeleteForce => EngineText("Force stops the container and deletes its writable layer. Volumes are retained.",
+                        "强制停止容器并删除可写层，保留卷。"),
+                    RuntimeAction.Pull => EngineText("Downloads to the engine host. Tags may change.", "下载到引擎主机，标签可能变化。"),
+                    RuntimeAction.Create when Configure => EngineText("Check bind paths, exposed ports, and startup command.",
+                        "请核对挂载路径、开放端口和启动命令。"),
+                    RuntimeAction.Create => Words.CreateImpact,
+                    RuntimeAction.RemoveImage => EngineText(
+                        "Remove this unused image and its tags from the engine host without force. Parent images are retained.",
+                        "仅在没有容器使用时从引擎主机删除镜像及其标签。不强制删除，保留父镜像。"),
+                    _ => Words.StartImpact
+                }).Wrap().Color(action is RuntimeAction.DeleteExited or RuntimeAction.RemoveImage ? ThemeColors.Critical : ThemeColors.Caution),
+                preview == null ? Inputs() : ConfirmPanel(preview))
+                .Gap(8).Width(490).FontSize(13);
+        });
 
         string WriteEvidence()
         {

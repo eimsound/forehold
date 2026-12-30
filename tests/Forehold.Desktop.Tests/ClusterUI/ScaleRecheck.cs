@@ -15,7 +15,6 @@ public sealed partial class Interactions
         s.ActivateBrowser(new ClusterBrowser(io, new(true, forward), null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
         ui.Click("nav-Deployment");
-        ui.Click("use-ns");
         Idle(ui, s);
         ui.Click(ui.FindByText("test-00000"));
         ui.Click("k-Scale");
@@ -25,6 +24,47 @@ public sealed partial class Interactions
         ui.Click("zero");
         ui.Click("submit");
         Wait(ui, () => !s.Dispatching);
+    }
+
+    [Fact]
+    public void ReplicaStepsUseDesiredCountAndRetireConfirmation()
+    {
+        using var session = new Session();
+        var io = Transport(session);
+        var deployment = Item("release");
+        deployment.Revision = "12";
+        deployment.Desired = 1;
+        deployment.Ready = 0;
+        io.Respond = _ => Task.FromResult(Rows(deployment));
+        using var ui = Mount(out var s);
+        s.ActivateBrowser(new ClusterBrowser(io, new(Scale: true), null, TimeProvider.System), "demo");
+        ui.RunUntilIdle();
+        ui.Click("nav-Deployment");
+        Idle(ui, s);
+        ui.Click(ui.FindByText("release"));
+        ui.Click("k-Scale");
+        ui.Expect("replicas-current").IsVisible();
+        ui.Expect("preview-action").IsDisabled();
+        ui.Click("replicas-less");
+        Assert.Equal("0", s.Parameter);
+        ui.Expect("replicas-less").IsDisabled();
+        ui.Type("parameter", "0");
+        Assert.Equal("00", s.Parameter);
+        ui.Click("preview-action");
+        Wait(ui, () => !s.Inspecting);
+        Assert.Equal(0, s.Plan!.Requested);
+        ui.Expect("submit").IsDisabled();
+        ui.Click("zero");
+        ui.Expect("submit").IsEnabled();
+        ui.Click("replicas-more");
+        Assert.Equal("1", s.Parameter);
+        Assert.Null(s.Plan);
+        Assert.False(s.ConfirmZero);
+        ui.Expect("submit").IsAbsent();
+        ui.Type("parameter", "x");
+        ui.Expect("parameter-error").IsVisible();
+        ui.Expect("preview-action").IsDisabled();
+        Assert.Equal((1, 0), (io.Reads, io.Confirms));
     }
 
     [Fact]
@@ -113,7 +153,7 @@ public sealed partial class Interactions
         Assert.Equal(1, io.Confirms);
         Assert.False(s.Snapshot.IsCurrent);
         ui.Click("nav-overview");
-        ui.Click("workspace-close-1");
+        RetireOnlyWorkspace(ui);
         Assert.Null(s.LastScale);
     }
 

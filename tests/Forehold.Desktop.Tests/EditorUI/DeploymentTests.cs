@@ -251,9 +251,8 @@ public sealed partial class DialogTests
         using var ui = Mount(kind: SocketKind.Podman);
         var shell = ui.Find<Shell>();
         ui.RunUntil(() => shell.Ready);
-        ui.Click("connect");
         ui.RunUntil(() => !shell.Connecting && !shell.Loading && !shell.Filtering);
-        ui.Click("nav-Projects");
+        ChooseSection(ui, Section.Projects);
         ui.RunUntil(() => !shell.Loading && !shell.Filtering);
         Assert.NotNull(shell.Engine);
         ui.Expect("project-assets").IsVisible();

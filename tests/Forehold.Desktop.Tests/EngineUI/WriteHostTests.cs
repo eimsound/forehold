@@ -175,6 +175,7 @@ public sealed partial class EngineUiTests
         if (scope == "options")
         {
             ui.Click("write-options");
+            ui.RunAnimations();
             WaitFor(ui, "write-env");
             ui.Type("write-env", "MODE=test");
         }

@@ -11,7 +11,6 @@
   "NoProfiles": "服务器上尚未保存连接。",
   "CatalogHint": "请选择 Forehold 服务器上的连接。",
   "InstallHint": "Docker 和 Podman 连接使用 Forehold 服务器可访问的网络和文件。",
-  "Trust": "连接前请核对服务器上的引擎和端点。",
   "Engines": "引擎",
   "RemoveHint": "从服务器移除此连接？其资源将保持不变。",
   "ServerAccess": "有写入权限"

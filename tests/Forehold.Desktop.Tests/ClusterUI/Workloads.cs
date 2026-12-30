@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using Forehold.Clusters;
+using Forehold.Connections;
 using Forehold.Desktop.Cluster;
 using Fuju.Accessibility;
 using Fuju.Editor;
@@ -101,6 +102,76 @@ public sealed partial class Interactions
         Assert.False(ui.Find<DiffEditorNode>().Hunks.IsEmpty);
     }
 
+    sealed partial class ManifestFixture : IWorkloadIO
+    {
+        internal readonly List<WorkloadAction> Submitted = [];
+
+        public Task<(State, WorkloadDiff?)> PreviewWorkloadAsync(WorkloadAction action, ManifestTarget? target, string yaml)
+            => ReviewNode(action, target, yaml);
+
+        public Task<(State, WorkloadDiff?)> PrepareWorkloadAsync(WorkloadAction action, ManifestTarget? target, string yaml)
+            => ReviewNode(action, target, "");
+
+        Task<(State, WorkloadDiff?)> ReviewNode(WorkloadAction action, ManifestTarget? target, string after)
+        {
+            target ??= new ManifestTarget { Version = "v1", Resource = "nodes", Kind = "Node", Name = "example-node" };
+            var diff = new WorkloadDiff(target, "", after, DateTimeOffset.UtcNow.AddMinutes(1), () =>
+            {
+                Submitted.Add(action);
+                return Task.FromResult<(State, ManifestTarget?)>((State.Submitted, null));
+            }, () => { });
+            return Task.FromResult<(State, WorkloadDiff?)>((State.Ok, diff));
+        }
+    }
+
+    [Theory]
+    [InlineData(WorkloadAction.Apply)]
+    [InlineData(WorkloadAction.Delete)]
+    public void WorkloadClusterScopedNodeWithSelectedNamespace(WorkloadAction action)
+    {
+        using var session = new Session();
+        using var ui = MountNode(session, out var io, out var shell);
+        var dialog = AllowWorkload(ui, shell, action.ToString());
+        Assert.Empty(dialog.Error);
+        if (action == WorkloadAction.Apply)
+        {
+            ui.Click("workload-read");
+            Wait(ui, () => !dialog.Busy);
+            Assert.Empty(dialog.Error);
+            ReviewWorkload(ui, dialog);
+            ui.Expect("workload-apply").IsEnabled();
+            Assert.NotEmpty(ui.FindAllContainingText(" · worker\nUID uid"));
+            ui.Click("workload-apply");
+        }
+        else
+        {
+            ui.Within(dialog).ExpectText(Expected("Delete worker?", "确认删除 worker 吗？")).IsVisible();
+            ui.Click("workload-preview");
+            Wait(ui, () => !dialog.Busy);
+            ui.Expect("workload-status").HasText(Expected("Dry run passed.", "预演通过。"));
+        }
+        Assert.Empty(io.Submitted);
+        ui.Click("workload-confirm");
+        Wait(ui, () => !shell.Saving);
+        Assert.Equal(action, Assert.Single(io.Submitted));
+        Assert.Contains("Node worker · UID uid", shell.Notice);
+    }
+
+    [Fact]
+    public void WorkloadDeleteExpiresOnNamespaceChange()
+    {
+        using var api = new PodStreamFixture(Path.Combine(dir.FullName, "config"));
+        var server = new Controllers();
+        using var ui = Workloads(api, server, out var shell);
+        var dialog = AllowWorkload(ui, shell, "Delete");
+        ui.Expect("workload-confirm").IsEnabled();
+        shell.ScopeName = "other";
+        ui.RunUntilIdle();
+        Assert.NotEmpty(dialog.Error);
+        ui.Expect("workload-confirm").IsAbsent();
+        Assert.Empty(server.Mutations);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -154,7 +225,7 @@ public sealed partial class Interactions
         Assert.Collection(server.Mutations,
             m => Assert.Contains("dryRun=All", m.Request),
             m => Assert.DoesNotContain("dryRun", m.Request));
-        Assert.Single(api.Requests, path => path.Contains("/deployments?limit="));
+        Assert.Equal(2, api.Requests.Count(path => path.Contains("/deployments?limit=")));
         Assert.All(server.Mutations, m => Assert.Equal("POST", m.Method));
         Assert.False(s.Snapshot!.IsCurrent);
     }
@@ -265,6 +336,7 @@ public sealed partial class Interactions
     [InlineData("edit")]
     [InlineData("invalid")]
     [InlineData("target")]
+    [InlineData("scope")]
     public void WorkloadApplyDismissalAndStaleReview(string reason)
     {
         using var api = new PodStreamFixture(Path.Combine(dir.FullName, "config"));
@@ -303,10 +375,11 @@ public sealed partial class Interactions
             s.View!.Invalidate();
             s.AgeVersion++;
         }
+        else if (reason == "scope") s.ScopeName = "other";
         else dialog.Draft.Insert(0, "# revised\n");
         ui.RunUntilIdle();
         ui.Expect("workload-confirm").IsAbsent();
-        if (reason == "invalid") ui.Expect("workload-apply").IsDisabled();
+        if (reason is "invalid" or "scope") ui.Expect("workload-apply").IsDisabled();
         if (reason == "edit") Assert.Null(dialog.Preview);
         if (reason == "target") ui.Expect("workload-apply").IsEnabled();
         Assert.EndsWith(edited, dialog.Draft.Text);
@@ -453,6 +526,7 @@ public sealed partial class Interactions
         Assert.False(s.Saving);
         ui.Click("workload-Delete");
         var next = ui.Find<Shell.WorkloadDialog>();
+        Assert.False(dialog.IsMounted);
         Assert.Null(next.Preview);
         ui.Click("workload-cancel");
         Assert.Equal(1, server.Reads);
@@ -602,7 +676,7 @@ public sealed partial class Interactions
     }
 
     [Fact]
-    public async Task WorkloadCancelDiscardAndStaleTarget()
+    public void WorkloadCancelDiscardAndStaleTarget()
     {
         using var api = new PodStreamFixture(Path.Combine(dir.FullName, "config"));
         var server = new Controllers();
@@ -618,7 +692,7 @@ public sealed partial class Interactions
         Wait(ui, () => !dialog.Busy);
         Assert.Null(dialog.Preview);
         Assert.Null(s.View!.PendingAction);
-        var canceled = Assert.IsType<WorkloadDiff>((await browser.PrepareWorkloadAsync(s.View,
+        var canceled = Assert.IsType<WorkloadDiff>(ui.Await(browser.PrepareWorkloadAsync(s.View,
             WorkloadAction.Delete, s.CurrentItem, "")).Diff);
         Assert.Empty(canceled.Before);
         Assert.Empty(canceled.After);
@@ -626,7 +700,9 @@ public sealed partial class Interactions
         browser.DiscardWorkload(s.View, canceled);
         ui.Press(Fuju.Key.Escape);
         Assert.False(s.Saving);
-        Assert.Equal(State.Expired, (await browser.ConfirmWorkloadAsync(s.View!, canceled)).State);
+        Assert.Equal(State.Expired, ui.Await(browser.ConfirmWorkloadAsync(s.View!, canceled)).State);
+        ui.RunAnimations();
+        Assert.False(dialog.IsMounted);
         ui.Click("workload-Delete");
         dialog = ui.Find<Shell.WorkloadDialog>();
         ui.Click("workload-preview");

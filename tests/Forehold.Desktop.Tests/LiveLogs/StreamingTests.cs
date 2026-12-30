@@ -126,12 +126,12 @@ public sealed class StreamingTests : IDisposable
         var ui = UITest.Mount(TestWindow(files));
         var s = shell = ui.Find<Shell>();
         ui.RunUntil(() => s.Ready);
-        ui.Click("connect");
+        ViewContainers(ui, s);
         ui.RunUntil(() => !s.Connecting && !s.Loading && !s.Filtering);
         Assert.Empty(s.Error);
         if (project)
         {
-            ui.Click("nav-Projects");
+            ChooseSection(ui, Section.Projects);
             ui.RunUntil(() => !s.Loading && !s.Filtering);
             ui.Click(ui.FindByText("store"));
             ui.Click("open-log");
@@ -140,7 +140,7 @@ public sealed class StreamingTests : IDisposable
         }
         else
         {
-            ui.Click(ui.FindByText(s.Page[0].Cells[0]));
+            ui.Click(ui.FindByText(s.Page.First(r => r.Container != null).Cells[0]));
             ui.Click("open-log");
         }
         ui.RunUntil(() => s.ActiveLog is { } t && !t.Busy.Value);
@@ -178,10 +178,12 @@ public sealed class StreamingTests : IDisposable
         var reads = requests.Count;
         ui.Click("workspace-open");
         ui.RunUntilIdle();
+        var other = shell.LiveWorkspaces.Single(s => s.IsActiveWorkspace);
+        ui.RunUntil(() => !other.Connecting && !other.Loading);
         Assert.False(shell.CanReviewLive(tab));
         ui.Press('l');
         ui.RunUntilIdle();
-        Assert.Equal(reads, requests.Count);
+        Assert.Equal(reads + 3, requests.Count);
         Assert.Empty(Follows);
     }
 
@@ -201,11 +203,10 @@ public sealed class StreamingTests : IDisposable
         Assert.False(viewer.IsEffectivelyVisible);
         Assert.False(ui.Within(shell).FindByTestId("live-status").IsEffectivelyVisible);
         var other = shell.LiveWorkspaces.Single(s => s.IsActiveWorkspace);
+        ui.RunUntil(() => !other.Connecting && !other.Loading);
         burst.SetResult();
         eof.SetResult();
         ui.RunUntil(() => tab.Ended.Value);
-        // Allow more than one delivery interval after EOF.
-        ui.Await(Task.Delay(250));
         ui.RunUntilIdle();
         Assert.Equal(revision, feed.Revision.Value);
         Assert.Equal(1, feed.View.Count);
@@ -215,7 +216,7 @@ public sealed class StreamingTests : IDisposable
         Assert.Equal(revision + 1, feed.Revision.Value);
         Assert.Same(viewer, ui.Find<LogView>());
         Assert.True(viewer.IsEffectivelyVisible);
-        Assert.Equal(count, requests.Count);
+        Assert.Equal(count + 3, requests.Count);
     }
 
     [Fact]
@@ -244,7 +245,7 @@ public sealed class StreamingTests : IDisposable
         Assert.NotEmpty(ui.FindAllContainingText("3003"));
         Assert.Contains("row 4999", feed.View.GetText(feed.View.KeyAt(1999)));
         Assert.Equal(calls, requests.Count);
-        ui.Click("log-close");
+        CloseTab(ui, ui.FindByTestId("log-tab"));
         ui.RunUntil(() => Volatile.Read(ref closed) == 1);
     }
 
@@ -311,14 +312,14 @@ public sealed class StreamingTests : IDisposable
         Assert.False(log.IsFollowing);
         Assert.Equal("next", log.Query);
         Assert.Equal(0, log.MatchCount);
-        ui.Click(ui.FindByText(shell.Page[1].Cells[0]));
+        ui.Click(ui.FindByText(shell.Page.Where(r => r.Container != null).ElementAt(1).Cells[0]));
         ui.Click("open-log");
         ui.RunUntil(() => shell.ActiveLog != tab && !shell.ActiveLog!.Busy.Value);
         burst.SetResult();
         eof.SetResult();
         ui.RunUntil(() => tab.Ended.Value);
         Assert.Equal(1, feed.View.Count);
-        ui.Click(ui.FindAll(n => n.TestIdentifier == "log-close").Last());
+        CloseTab(ui, ui.FindAll(n => n.TestIdentifier == "log-tab").Last());
         ui.RunUntil(() => feed.View.Count == 5 && log.MatchCount == 1);
         Assert.Same(tab, shell.ActiveLog);
         Assert.True(log.IsMounted);
@@ -332,7 +333,7 @@ public sealed class StreamingTests : IDisposable
         Assert.Contains("last", text);
         Assert.DoesNotContain("snapshot", text);
         Assert.Single(Follows);
-        ui.Click("log-close");
+        CloseTab(ui, ui.FindByTestId("log-tab"));
         Assert.Equal(0, feed.View.Count);
     }
 
@@ -362,7 +363,7 @@ public sealed class StreamingTests : IDisposable
             Assert.Single(Follows, r => r.Contains(member.Source.WorkloadId));
             Assert.Contains(Enumerable.Range(0, 4), i => feed.View.GetText(feed.View.KeyAt(i)).Contains(member.Label));
         }
-        if (how == "revoke") ui.Click("workspace-close-1");
+        if (how == "revoke") RetireOnlyWorkspace(ui);
         else ui.Click(how == "stop" ? "live-stop" : "logs-close");
         ui.RunUntil(() => Volatile.Read(ref closed) == 4 && feed.Completion.IsCompleted);
         if (how == "stop")

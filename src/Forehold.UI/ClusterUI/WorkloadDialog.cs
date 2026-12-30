@@ -12,7 +12,7 @@ namespace Forehold.Desktop;
 internal sealed partial class Shell
 {
     internal sealed partial class WorkloadDialog(Shell shell, ClusterBrowser owner, ResourceView view,
-        WorkloadAction action, ResourceItem? row) : Component
+        WorkloadAction action, ResourceItem? row) : ModalDialog
     {
         [State] internal partial bool Busy { get; set; }
         [State] internal partial string Error { get; set; } = "";
@@ -29,7 +29,7 @@ internal sealed partial class Shell
         int version;
         CancellationTokenSource? expiry;
 
-        bool Current => IsMounted && shell.IsActiveWorkspace && shell.window.IsOnScreen &&
+        bool Current => !Released && IsMounted && shell.IsActiveWorkspace && shell.window.IsOnScreen &&
             shell.Browser == owner && SameConnection(shell.Target, owner.Lease.Profile) && shell.View == view &&
             view.IsCurrent && (row == null || shell.CurrentItem == row) && !owner.RequiresApproval;
         static string FileLabel => LocalText("Open YAML file", "打开 YAML 文件");
@@ -41,12 +41,12 @@ internal sealed partial class Shell
         {
             var target = Preview?.Target;
             var name = row?.Name ?? target?.Name;
-            var address = name == null ? view.Namespace : $"{row?.Namespace ?? view.Namespace}/{name}";
+            var address = name == null ? view.Namespace : QualifiedName(row?.Namespace ?? view.Namespace, name);
             return $"{owner.Lease.Profile.Context} · {shell.Review?.Context.Server ?? owner.Lease.Endpoint} · {address}" +
                 (row == null ? "" : $"\nUID {row.Uid} · resourceVersion {row.Revision}");
         }
 
-        protected override void OnUnmount()
+        protected override void OnRelease()
         {
             revoked.Unregister();
             expiry?.Cancel();
@@ -54,10 +54,9 @@ internal sealed partial class Shell
             owner.CloseManifest(baseline);
             if (Draft != null) Draft.TextChanged -= Changed;
             shell.Saving = false;
-            base.OnUnmount();
         }
 
-        void Close() => WindowHost?.RemoveOverlay(this);
+        void Close() => CloseOverlay();
 
         void Cancel()
         {
@@ -258,7 +257,7 @@ internal sealed partial class Shell
             {
                 var pin = SafeText(target.Uid) && SafeText(target.Revision) && target.Uid.Length > 0
                     ? $" · UID {target.Uid} · resourceVersion {target.Revision}" : "";
-                shell.Notice = $"{WorkloadLabel(action)} · {target.Kind} {target.Namespace}/{target.Name}{pin} · {outcome}";
+                shell.Notice = $"{WorkloadLabel(action)} · {target.Kind} {QualifiedName(target.Namespace, target.Name)}{pin} · {outcome}";
                 shell.ResetOverview();
             }
             if (result.State == KState.Submitted) Close();
@@ -294,7 +293,7 @@ internal sealed partial class Shell
         bool CanApply(WorkloadDiff diff)
         {
             _ = shell.AgeVersion;
-            return !Busy && !Finished && Current && shell.ScopeName == view.Namespace && row != null &&
+            return !Busy && !Finished && Current && shell.MatchesScope(view) && row != null &&
                 owner.Granted(WorkloadAction.Apply, row.Namespace) && Preview == diff &&
                 Draft?.Version == version && owner.CanConfirmWorkload(view, diff);
         }
@@ -331,7 +330,7 @@ internal sealed partial class Shell
             return AccentButton(ReadYamlLabel, Read).TestId("workload-read");
         }
 
-        bool CanDelete => Current && shell.ScopeName == view.Namespace && row != null && shell.Fresh(row) &&
+        bool CanDelete => Current && shell.MatchesScope(view) && row != null && shell.Fresh(row) &&
             owner.Granted(action, row.Namespace) && owner.CanOpenManifest(row);
 
         // Keep one busy interval across both requests. Only the Delete click can reach Submit.
@@ -359,7 +358,7 @@ internal sealed partial class Shell
 
         Node DeletePanel(AppWindow window)
         {
-            var target = $"{row!.Namespace} / {row.Name}";
+            var target = QualifiedName(row!.Namespace, row.Name, " / ");
             var cancel = Button(Words.Cancel, Cancel).TestId("workload-cancel");
             window.Post(() => { if (cancel.IsMounted && !Busy) cancel.Focus(); });
             Effect.Start(() =>
@@ -426,12 +425,11 @@ internal sealed partial class Shell
             revoked = owner.Lease.Lifetime.Register(() => window.Post(() =>
             {
                 if (!IsMounted) return;
-                if (Deleting || Draft == null) Close();
+                if (Deleting || Draft == null) WindowHost?.RemoveOverlay(this);
                 else Forget();
             }));
-            return Column(Deleting ? DeletePanel(window) : EditorPanel(window))
-                .AlignItems(Align.Center).Justify(Justify.Center).Background(Color.Hex(0x000000).WithAlpha(.4f))
-                .FocusScope(contain: true).AccessibleName(TitleText)
+            return DialogSurface(Deleting ? DeletePanel(window) : EditorPanel(window))
+                .AccessibleName(TitleText)
                 .Semantics(s => s.Role(SemanticRole.Dialog).Modal()).Shortcut(new(Key.Escape), Cancel);
         }
     }

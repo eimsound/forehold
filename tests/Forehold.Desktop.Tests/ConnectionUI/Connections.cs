@@ -57,7 +57,7 @@ public sealed class Connections : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void SshReviewIsExplicitAndScoped(bool podman)
+    public void SshAutoConnectsAndRetryIsScoped(bool podman)
     {
         if (OperatingSystem.IsWindows() && podman) return;
         using var ui = Mount(out var app, true);
@@ -77,14 +77,13 @@ public sealed class Connections : IDisposable
         Assert.Equal("dev", profile.Label);
         Assert.Equal<ProfileTarget>(podman ? new PodmanSshTarget("fixture", "dev", 22, "/run/podman/podman.sock")
             : new DockerSshTarget("fixture", "dev", 22), profile.Target);
-        Assert.Empty(calls);
+        Assert.Single(calls);
         Assert.Empty(app.Profiles);
         ui.Expect("connect").IsAbsent();
-        ui.Click("remote-authorize");
-        Idle(ui, app);
+        ui.Expect("edit-connection").IsVisible();
         Assert.Null(app.Engine);
         Assert.NotEmpty(app.Error);
-        ui.Click("remote-authorize");
+        ui.Click("retry-connection");
         Idle(ui, app);
         Assert.Empty(app.Error);
         var engine = app.Engine!;
@@ -94,7 +93,7 @@ public sealed class Connections : IDisposable
         Assert.Equal(podman, calls.All(c => c.Contains("/libpod/")));
         ui.Expect("engine-caption").HasText($"{engine.Kind} · {UiText.Words.ReadOnly}");
         ui.Expect("write-Pull").IsAbsent();
-        ui.Click("workspace-close-1");
+        RetireOnlyWorkspace(ui);
         ui.RunUntil(() => !app.IsMounted);
         Assert.True(engine.Lease.Lifetime.IsCancellationRequested);
         app = ui.Find<Shell>();
@@ -108,7 +107,7 @@ public sealed class Connections : IDisposable
         Assert.Equal(profile.Target, renamed.Target);
         Assert.NotEqual(profile.Label, renamed.Label);
         ui.Click("settings");
-        ui.Click("settings-Connections");
+        ChooseSetting(ui, UiText.Words.Connections);
         ui.Click($"remove-{profile.Id}");
         ui.Click("confirm-remove");
         Idle(ui, app);
@@ -142,17 +141,15 @@ public sealed class Connections : IDisposable
         var entry = Assert.IsType<DiscoveredTarget>(profile.Target);
         Assert.Equal(EngineProvider.Colima, entry.Provider);
         Assert.Equal("test", profile.Label);
-        Assert.Empty(calls);
-        ui.Click("remote-authorize");
-        Idle(ui, app);
+        Assert.NotEmpty(calls);
         Assert.Empty(app.Error);
         Assert.Equal(profile, app.Engine!.Lease.Profile);
         Assert.Equal("/tmp/fixture.sock", app.Engine.Lease.Endpoint);
         Assert.False(app.Engine.CanOperate);
         ui.Expect("engine-caption").HasText($"Docker · {UiText.Words.ReadOnly}");
-        ui.Click("nav-Overview");
+        ChooseSection(ui, Section.Overview);
         ui.Expect("overview-access").HasText(UiText.Words.ReadOnly);
-        ui.Click("nav-Projects");
+        ChooseSection(ui, Section.Projects);
         Idle(ui, app);
         ui.Click(ui.FindByText("shop"));
         ui.Expect("compose-editor").IsVisible();
@@ -167,7 +164,7 @@ public sealed class Connections : IDisposable
     [Theory]
     [InlineData(EngineSource.LocalPodman, EngineProvider.PodmanMachine, "Podman · Unix")]
     [InlineData(EngineSource.DockerContext, EngineProvider.Unknown, "Docker · Unix")]
-    public void UnixReaderShowsApprovalWithoutGrantingAccess(EngineSource source, EngineProvider provider, string caption)
+    public void UnixReaderAutomaticallyLoadsReadOnlyOverview(EngineSource source, EngineProvider provider, string caption)
     {
         if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return;
         var path = Path.Combine(root.FullName, "engine.sock");
@@ -177,14 +174,13 @@ public sealed class Connections : IDisposable
         using var ui = UITest.Mount(TestWindow(Files));
         var app = ui.Find<Shell>();
         ui.RunUntil(() => app.Ready);
-        Assert.Empty(server.Requests);
-        ui.Click("remote-authorize");
+        ui.Expect("remote-authorize").IsAbsent();
         Idle(ui, app);
         Assert.Empty(app.Error);
         Assert.True(app.Engine!.CanOperate);
         Assert.True(app.Engine.Lease.ReadOnly);
         ui.Expect("engine-caption").HasText(caption);
-        ui.Click("nav-Overview");
+        ChooseSection(ui, Section.Overview);
         ui.Expect("overview-access").HasText(Expected("Direct access", "直接操作"));
         Assert.Equal(source == EngineSource.LocalPodman ? 2 : 3, server.Requests.Count);
         Assert.Empty(server.Writes);
@@ -195,9 +191,31 @@ public sealed class Connections : IDisposable
     [InlineData("Tls")]
     [InlineData("Lima")]
     [InlineData("PodmanMachine")]
-    public void SaveAndReloadWithoutOpening(string source)
+    public void SaveAndReloadConnectsOnlySupportedEngines(string source)
     {
         if (OperatingSystem.IsWindows() && source == "Lima") return;
+        var expectedSupported = source switch
+        {
+            "Pipe" => OperatingSystem.IsWindows(),
+            "Tls" => true,
+            "Lima" or "PodmanMachine" => OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(),
+            _ => throw new ArgumentOutOfRangeException(nameof(source))
+        };
+        void AssertConnection(Shell app)
+        {
+            if (expectedSupported)
+            {
+                Assert.Empty(app.Error);
+                Assert.NotNull(app.Engine);
+            }
+            else
+            {
+                Assert.Equal(UiText.Words.Unsupported, app.Error);
+                Assert.Null(app.Engine);
+                Assert.Empty(calls);
+            }
+        }
+
         var file = Path.Combine(root.FullName, "absent");
         var profile = Profile.ForTarget(new SocketTarget(SocketKind.Node), file);
         using (var ui = Mount(out var app))
@@ -219,6 +237,7 @@ public sealed class Connections : IDisposable
             ui.Click("save");
             Idle(ui, app);
             Assert.Empty(app.FormError);
+            AssertConnection(app);
             Files.Change(null, profile);
         }
         using (var ui = Mount(out var app))
@@ -232,13 +251,16 @@ public sealed class Connections : IDisposable
                 "Lima" => app.Target!.Target is DiscoveredTarget { Provider: EngineProvider.Lima },
                 _ => app.Target!.Target is DiscoveredTarget { Provider: EngineProvider.PodmanMachine }
             });
+            Idle(ui, app);
+            AssertConnection(app);
+            var reads = calls.Count;
             ui.Click($"profile-{profile.Id}");
             ui.Expect("connect").IsAbsent();
             ui.Click("settings");
-            ui.Click("settings-Connections");
+            ChooseSetting(ui, UiText.Words.Connections);
             ui.Click($"edit-{profile.Id}");
             ui.Click("native-cancel");
-            Assert.Empty(calls);
+            Assert.Equal(reads, calls.Count);
         }
     }
 
@@ -266,7 +288,8 @@ public sealed class Connections : IDisposable
             new TestOptions { ImageDecoder = new Fuju.Imaging.PngDecoder() });
         var app = ui.Find<Shell>();
         ui.RunUntil(() => app.Ready);
-        ui.Click("remote-authorize");
+        ui.Expect("connecting").IsVisible();
+        ui.Expect("retry-connection").IsAbsent();
         var token = ui.Await(pending.Started.Task);
         ui.Click($"profile-{node.Id}");
         ui.RunUntil(() => token.IsCancellationRequested);
@@ -312,6 +335,8 @@ public sealed class Connections : IDisposable
         Assert.True(lease.Lifetime.IsCancellationRequested);
         Assert.Empty(app.Activities);
         Assert.Null(app.NativeLease);
+        Idle(ui, app);
+        Assert.Equal(remote, app.Engine!.Lease.Profile);
         ui.Click($"profile-{kube.Id}");
         ui.Click("manage");
         ui.Type("cluster-name", "cluster");
@@ -319,7 +344,7 @@ public sealed class Connections : IDisposable
         Idle(ui, app);
         Assert.Contains(native, app.Environments);
         Assert.Contains(remote, app.Environments);
-        Assert.Empty(calls);
+        Assert.Equal(3, calls.Count);
     }
 
     [Fact]
@@ -329,9 +354,9 @@ public sealed class Connections : IDisposable
             EngineProvider.Kiri, EnginePrivilege.Unknown);
         Files.Change(null, Profile.ForTarget(entry));
         using var ui = Mount(out var app);
-        ui.Click("remote-authorize");
+        ui.Click("retry-connection");
         Assert.Empty(calls);
-        ui.Click("manage");
+        ui.Click("edit-connection");
         ui.Expect("endpoint-policy").ContainsText(Expected("engine host", "引擎主机"));
         var file = Path.Combine(root.FullName, "absent");
         foreach (var id in new[] { "ca", "certificate", "key" }) ui.Type(id, file);
@@ -339,9 +364,7 @@ public sealed class Connections : IDisposable
         Idle(ui, app);
         var configured = Assert.IsType<DiscoveredTarget>(Assert.Single(Files.Load()).Target);
         Assert.Equal(new TlsTarget("https://vm:2376", file, file, file) { Kind = SocketKind.Docker }, configured.Tls);
-        Assert.Empty(calls);
-        ui.Click("remote-authorize");
-        Idle(ui, app);
+        Assert.NotEmpty(calls);
         Assert.Empty(app.Error);
         Assert.Equal(configured, app.Engine!.Lease.Profile.Target);
         Assert.Equal("https://vm:2376", app.Engine.Lease.Endpoint);

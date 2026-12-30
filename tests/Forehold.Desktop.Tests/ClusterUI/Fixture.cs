@@ -106,8 +106,7 @@ public sealed partial class Interactions
         using var ui = Mount(out var shell);
         shell.ActivateBrowser(ClusterBrowser.CreateDirect(io), "demo");
         ui.RunUntilIdle();
-        ui.Click($"nav-{kind}");
-        ui.Click("use-ns");
+        ChooseKind(ui, kind);
         Wait(ui, () => !shell.Loading && !shell.Filtering);
         ui.Click(ui.FindByText("credentials"));
         if (kind == "Secret")
@@ -127,6 +126,39 @@ public sealed partial class Interactions
     }
 
     [Fact]
+    public void SecretMetadataRequiresExplicitUidBoundReveal()
+    {
+        using var session = new Session();
+        var io = Transport(session);
+        var requests = new List<Request>();
+        io.Respond = call =>
+        {
+            requests.Add(call);
+            var row = Item("credentials");
+            row.Uid = "credentials-uid";
+            if (call.Operation == Operation.Detail)
+                row.RawJson = """{"data":{"token":"MTIz"}}""";
+            return Task.FromResult(Rows(row));
+        };
+        using var ui = Mount(out var s);
+        s.ActivateBrowser(ClusterBrowser.CreateDirect(io), "demo");
+        ui.RunUntilIdle();
+        ChooseKind(ui, "Secret");
+        Idle(ui, s);
+        ui.Click(ui.FindByText("credentials"));
+        Assert.Single(requests);
+        ui.Click("secret-toggle");
+        Wait(ui, () => !s.Inspecting);
+        Assert.Equal(2, requests.Count);
+        Assert.Equal((Operation.Detail, "credentials-uid"), (requests[^1].Operation, requests[^1].Uid));
+        ui.FindByText("MTIz");
+        ui.Click("related-Owners");
+        ui.Click("related-Facts");
+        Assert.Empty(ui.FindAllContainingText("MTIz"));
+        Assert.Equal(2, requests.Count);
+    }
+
+    [Fact]
     public void LargeListLocalFilterLogForwardAndScale()
     {
         var profile = Profile.ForTarget(new KubeconfigTarget(), Path.Combine(dir.FullName, "fixture"), "dev-east");
@@ -139,12 +171,13 @@ public sealed partial class Interactions
         s.ActivateBrowser(ClusterBrowser.CreateDirect(io, TimeProvider.System), "");
         ui.RunUntilIdle();
         ui.PressShortcut('k');
-        ui.Type("command-query", Expected("Deployments", "部署"));
-        ui.ExpectText(Expected("Deployments", "部署")).IsVisible();
+        ui.Type("command-query", "Deployment");
+        ui.ExpectText("Deployment").IsVisible();
         Assert.Equal(0, io.Reads);
         ui.Press(Fuju.Key.Escape);
         ui.Click("nav-Pod");
-        Assert.Equal(0, io.Reads);
+        Wait(ui, () => !s.NamespaceBusy);
+        Assert.Equal(1, io.Reads);
         ui.Type("namespace-input", "demo");
         ui.Click("use-ns");
         Wait(ui, () => !s.Loading && !s.Filtering);
@@ -162,7 +195,7 @@ public sealed partial class Interactions
         Assert.Null(s.CurrentItem);
         ui.Click("forward");
         Assert.NotNull(s.CurrentItem);
-        Assert.Equal(1, io.Reads);
+        Assert.Equal(2, io.Reads);
         ui.Click("k-Logs");
         ui.Click("previous-log");
         Wait(ui, () => !s.Inspecting);
@@ -188,7 +221,7 @@ public sealed partial class Interactions
         ui.Click("log-select");
         ui.Click("log-copy");
         Assert.Equal("尾部 🌏", ui.Platform.TestClipboard.Text);
-        Assert.Equal(1, io.Reads);
+        Assert.Equal(2, io.Reads);
         Assert.Equal(1, io.Tails);
         Assert.True(log.Bounds.Height >= 80);
         Shot(ui, "narrow");
@@ -215,7 +248,7 @@ public sealed partial class Interactions
         Assert.False(ui.Find<LogView>().Selection.HasSelection);
         Assert.NotEmpty(ui.FindAllContainingText(UiText.Words.Stale));
         Assert.Equal(3, io.Tails);
-        Assert.Equal(1, io.Reads);
+        Assert.Equal(2, io.Reads);
         io.State = State.Ok;
         ui.Window.Resize(new Fuju.Size(1320, 820), 1);
         ui.RunUntilIdle();
@@ -229,7 +262,7 @@ public sealed partial class Interactions
         Wait(ui, () => !s.Dispatching);
         Assert.Equal(21456u, Assert.Single(s.Forwards).LocalPort);
         Assert.Equal(("uid-29000", 0u), (io.Started!.Value.Target.Pod.Uid, io.Started.Value.Local));
-        Assert.Equal((1, 1, 1), (io.Reads, io.Resolves, io.Starts));
+        Assert.Equal((2, 1, 1), (io.Reads, io.Resolves, io.Starts));
         ui.Click("nav-Deployment");
         Wait(ui, () => !s.Loading && !s.Filtering);
         ui.Click("stop-forward");

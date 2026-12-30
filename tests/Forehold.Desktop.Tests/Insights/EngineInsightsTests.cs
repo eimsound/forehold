@@ -3,6 +3,7 @@ using System.Net;
 using Forehold.Connections;
 using Forehold.Diagnostics;
 using Fuju;
+using Fuju.Fluent;
 using Fuju.Testing;
 using Xunit;
 
@@ -41,8 +42,7 @@ public sealed class EngineInsightsTests : IDisposable
         });
         var view = shell = ui.Find<Shell>();
         ui.RunUntil(() => view.Ready);
-        Assert.Empty(api.Calls);
-        ui.Click("connect");
+        ViewContainers(ui, view);
         ui.RunUntil(() => view.Page.Length > 0);
         Assert.Equal(3, api.Calls.Count);
         return ui;
@@ -72,13 +72,14 @@ public sealed class EngineInsightsTests : IDisposable
         Assert.False(shell.Sampling);
         ui.RunUntil(() => !shell.MetricBusy && api.Cancelled);
         var other = shell.LiveWorkspaces.Single(s => s.IsActiveWorkspace);
+        ui.RunUntil(() => !other.Connecting && !other.Loading);
         Assert.Empty(other.Facts);
         Assert.True(other.ActivateWorkspace(shell));
         ui.RunUntilIdle();
         Assert.Equal(facts, shell.Facts);
         Assert.Same(lease, shell.Engine!.Lease);
         Assert.False(shell.Sampling);
-        Assert.Equal(9, api.Calls.Count);
+        Assert.Equal(12, api.Calls.Count);
     }
 
     [Fact]
@@ -87,17 +88,22 @@ public sealed class EngineInsightsTests : IDisposable
         api.Count = 20000;
         using var ui = Connect(out var shell);
         var snapshot = shell.Data!;
-        ui.Click("nav-Overview");
-        Assert.Same(snapshot, shell.Data);
+        ChooseSection(ui, Section.Overview);
+        Assert.Same(snapshot.Rows, shell.Data!.Rows);
         Assert.Equal(12000, snapshot.Totals!.Issues);
         Assert.InRange(ui.FindAll(n => n.TestIdentifier == "overview-row").Count, 2, 50);
+        var filters = ui.FindByTestId<SegmentedNode>("overview-filters");
+        Assert.Equal(2, filters.Selected);
         Capture(ui, "overview-wide");
         ui.Click("overview-Published");
         ui.Click("overview-Running");
         ui.Click("overview-Exited");
         ui.Click("overview-All");
+        Assert.Same(filters, ui.FindByTestId("overview-filters"));
+        Assert.Equal(0, filters.Selected);
         ui.Click("overview-Attention");
         ui.Click("overview-next");
+        Assert.Equal(1, ui.Find<PagerControlNode>().SelectedPageIndex);
         ui.Window.Resize(new Size(800, 560), 1);
         ui.RunUntilIdle();
         Capture(ui, "overview-narrow");
@@ -108,6 +114,23 @@ public sealed class EngineInsightsTests : IDisposable
         Assert.Same(expected, shell.Selected);
         Assert.Equal(Section.Containers, shell.Area);
         Assert.Equal(3, api.Calls.Count);
+    }
+
+    [Fact]
+    public void OverviewFiltersLocallyAndOpensMetricsOnTheMatchedContainer()
+    {
+        using var ui = Connect(out var shell);
+        ChooseSection(ui, Section.Overview);
+        ui.Click("overview-All");
+        ui.Type("overview-filter", "host:8083");
+        ui.RunUntil(() => ui.FindAll(n => n.TestIdentifier == "overview-row").Count == 1);
+        ui.ExpectText("worker-00003").IsVisible();
+        Assert.Equal(3, api.Calls.Count);
+        ui.Click("overview-metrics");
+        ui.RunUntil(() => shell.Tab == DetailTab.Metrics && !shell.MetricBusy);
+        Assert.Equal("worker-00003", shell.Selected!.Cells[0]);
+        Assert.False(shell.Sampling);
+        Assert.Equal(1, api.Stats);
     }
 
     [Fact]
@@ -132,6 +155,9 @@ public sealed class EngineInsightsTests : IDisposable
         ui.Click("tab-Environment");
         ui.RunUntil(() => !shell.Inspecting);
         Assert.Equal(["API_TOKEN=hidden-value", "MODE=hidden-value"], shell.Facts.Select(f => f.Value));
+        ui.Type("inspect-filter", "mode=");
+        ui.ExpectText("MODE=hidden-value").IsVisible();
+        Assert.Empty(ui.FindAllContainingText("API_TOKEN="));
         ui.Click("tab-Summary");
         ui.Click("tab-Evidence");
         ui.RunUntil(() => !shell.Inspecting);
@@ -161,6 +187,8 @@ public sealed class EngineInsightsTests : IDisposable
         ui.Click("tab-Environment");
         ui.RunUntil(() => !shell.Inspecting);
         Assert.Equal(empty ? UiText.Words.None : env == "null" ? "Unread" : "Truncated", Assert.Single(shell.Facts).Value);
+        ui.ExpectText(empty ? UiText.Words.None : env == "null" ? Expected("Unread", "未读取") :
+            Expected("Incomplete", "数据不完整")).IsVisible();
         ui.Click("tab-Metrics");
         ui.RunUntil(() => !shell.MetricBusy);
         Assert.Equal(UiText.Words.InstanceChanged, shell.DetailError);
@@ -185,6 +213,42 @@ public sealed class EngineInsightsTests : IDisposable
     }
 
     [Fact]
+    public void LiveSamplesKeepBothChartsMountedAndPreserveKeyboardInspection()
+    {
+        using var ui = Connect(out var shell);
+        MetricsTab(ui, shell);
+        Node[] Charts() => ui.FindAll(n => n.TestIdentifier == "metric-chart").ToArray();
+        string[] Readouts() => ui.FindAll(n => n.TestIdentifier == "sample-value")
+            .Cast<TextNode>().Select(n => n.Content).ToArray();
+        var charts = Charts();
+        var first = Readouts();
+        var initial = shell.Facts;
+        ui.Focus(charts[0]);
+        ui.Press(Key.ArrowLeft);
+        ui.Click("start-sampling");
+        ui.RunUntil(() => shell.Facts[1].Value != initial[1].Value);
+        var second = Readouts();
+        Assert.NotEqual(first[0], second[0]);
+        Assert.EndsWith(shell.Facts[1].Value, second[0]);
+        Assert.EndsWith(shell.Facts[2].Value, second[1]);
+        ui.Focus(charts[0]);
+        ui.Press(Key.ArrowLeft);
+        Assert.Equal(first, Readouts());
+
+        var beforeTick = shell.Facts;
+        ui.RunUntil(() => shell.Facts != beforeTick, TimeSpan.FromSeconds(8));
+        Assert.True(shell.Sampling);
+        Assert.Equal(charts, Charts());
+        Assert.Equal(first, Readouts());
+        ui.Press(Key.ArrowRight);
+        Assert.Equal(second, Readouts());
+        ui.Press(Key.ArrowRight);
+        Assert.EndsWith(shell.Facts[1].Value, Readouts()[0]);
+        Assert.EndsWith(shell.Facts[2].Value, Readouts()[1]);
+        ui.Click("stop-sampling");
+    }
+
+    [Fact]
     public void SamplingRequiresOptInAndStopsOnFailure()
     {
         using var ui = Connect(out var shell);
@@ -195,6 +259,19 @@ public sealed class EngineInsightsTests : IDisposable
             ui.Click("reload-detail");
             ui.RunUntil(() => !shell.MetricBusy);
         }
+        Assert.Equal(22, api.Calls.Count);
+        string[] Readouts() => ui.FindAll(n => n.TestIdentifier == "sample-value")
+            .Cast<TextNode>().Select(n => n.Content).ToArray();
+        var latest = Readouts();
+        Assert.Equal(2, latest.Length);
+        ui.FindByTestId("memory-use");
+        ui.Focus(ui.FindAll(n => n.TestIdentifier == "metric-chart")[0]);
+        ui.Press(Key.ArrowLeft);
+        var previous = Readouts();
+        Assert.NotEqual(latest[0], previous[0]);
+        Assert.NotEqual(latest[1], previous[1]);
+        ui.Press(Key.ArrowRight);
+        Assert.Equal(latest, Readouts());
         Assert.Equal(22, api.Calls.Count);
         ui.Click("start-sampling");
         ui.RunUntil(() => api.Calls.Count == 25);
@@ -219,7 +296,7 @@ public sealed class EngineInsightsTests : IDisposable
     [InlineData("nav-Overview")]
     [InlineData("selection")]
     [InlineData("hidden")]
-    [InlineData("workspace-close-1")]
+    [InlineData("retire")]
     public void PendingSampleCannotOverlapOrOutliveView(string action)
     {
         using var ui = Connect(out var shell);
@@ -233,7 +310,9 @@ public sealed class EngineInsightsTests : IDisposable
         Assert.True(shell.Sampling);
         switch (action)
         {
+            case "retire": RetireOnlyWorkspace(ui); break;
             case "selection": ui.Click(ui.FindByText("worker-00000")); break;
+            case "nav-Overview": ChooseSection(ui, Section.Overview); break;
             case "hidden": AppWindow.Of(shell).Hide(); break;
             default: ui.Click(action); break;
         }
@@ -241,8 +320,8 @@ public sealed class EngineInsightsTests : IDisposable
         Assert.False(shell.Sampling);
         if (action == "hidden") AppWindow.Of(shell).Show();
         if (action == "settings") ui.Click("settings");
-        if (action == "workspace-close-1") Assert.True(lease.Lifetime.IsCancellationRequested);
-        if (action is "selection" or "workspace-close-1" or "nav-Overview") Assert.Empty(shell.Facts);
+        if (action == "retire") Assert.True(lease.Lifetime.IsCancellationRequested);
+        if (action is "selection" or "retire" or "nav-Overview") Assert.Empty(shell.Facts);
         ui.RunUntilIdle();
         Assert.False(shell.Sampling);
         Assert.Equal(9, api.Calls.Count);

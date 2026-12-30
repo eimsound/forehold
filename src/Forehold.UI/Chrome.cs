@@ -1,7 +1,10 @@
+using Fuju.Animation;
 using Forehold.Connections;
 using Forehold.Hosting;
 using Forehold.Runtime;
 using Fuju.Platform;
+using Fuju.Styling;
+using Fuju.Accessibility;
 
 namespace Forehold.Desktop;
 
@@ -15,8 +18,11 @@ internal sealed partial class Shell
     static readonly ColorToken Muted = ThemeColors.ForegroundSecondary;
     static readonly ColorToken Line = ThemeColors.Divider;
     static readonly ColorToken ClearFill = ColorToken.Define(Color.Transparent, Color.Transparent);
-    static Node HRule() => Row().Height(1).Background(Line).AlignSelf(Align.Stretch);
-    static Node VRule() => Column().Width(1).Background(Line).AlignSelf(Align.Stretch);
+    static Node HRule() => Separator();
+    static Node VRule() => Separator(Orientation.Vertical);
+    static Node PageEntrance(Node page) =>
+        page.Enter(static style => style.Translate(0, 6).Opacity(0), FluentMotion.ControlFast);
+
     static Node Glyph(VectorPath path, float size = 18) => Icon(path).Width(size).Height(size);
 #if FOREHOLD_WEB
     static Node Logo(float size) => Image(MainApp.Brand).Width(size).Height(size);
@@ -29,8 +35,6 @@ internal sealed partial class Shell
     static Node Title(string text) => Text(text).FontSize(14).FontWeight(600).MaxLines(1);
     static Node Pill(string text) => Text(text).FontSize(12).FontWeight(600).Color(Blue)
         .Padding(7, 2).Background(Tint).CornerRadius(4);
-    static Node Hit(Node content, Action onClick) => content.Clickable(onClick)
-        .Hover(s => s.Background(ThemeColors.HoverFill)).Pressed(s => s.Background(Tint)).FocusVisible(s => s.FocusVisual());
     static Node ActionIcon(VectorPath path, string label, Action onClick) =>
         SubtleIconButton(path, label, onClick).Width(29).Height(29);
     static Node Center(params Node[] content) => Column(content).Gap(12)
@@ -45,6 +49,7 @@ internal sealed partial class Shell
         tasks.ActiveChanged += ActivitiesChanged;
         uiContext = SynchronizationContext.Current!;
         Effect.Start(TrackCollection);
+        Effect.Start(OpenSelection);
         if (family != null) Effect.Start(() => { if (family.Active == this) RestoreFocus(); });
         if (!Reactive.Untracked(() => Ready)) _ = Initialize();
         return Dynamic(() =>
@@ -57,18 +62,19 @@ internal sealed partial class Shell
     Node Layout()
     {
         return Column(TitleBar(), HRule(), WorkspaceTabs(),
-            Show(() => Notice.Length > 0, () => Row(Text(() => Notice).Wrap().Grow(),
-                Show(() => !Ready, () => Button(Words.Retry, Initialize),
-                    () => ActionIcon(I.Dismiss20Regular, Words.Dismiss, () => Notice = "")))
-                .Padding(12, 5).Background(Tint).AlignItems(Align.Center)),
-            Show(() => Ready, () => Row(Rail(), VRule(),
-                Dynamic(() => Screen switch
+            Show(() => Notice.Length > 0, () => Dynamic(() => Ready
+                ? InfoBar(InfoBarSeverity.Informational, null, Slot(() => Notice), closed: () => Notice = "")
+                : InfoBar(InfoBarSeverity.Error, null, Slot(() => Notice), action: Button(Words.Retry, Initialize)))),
+            Show(() => Ready, () => ConnectionNavigation(() => Screen switch
                 {
                     Surface.Settings => Settings(),
                     Surface.Commands => Commands(),
                     _ => Workspace()
-                })).Grow().Enabled(() => !Saving), () => Center(Text(Words.LoadingLocalConnections))),
-            Show(() => Browser != null, LogDock), HRule(), Status())
+                }).Visible(() => !DockMaximized).Enabled(() => !Saving),
+                () => Center(ProgressRing(), Text(Words.LoadingLocalConnections))),
+            // Commands, settings and navigation can replace the page. Its dock
+            // belongs to the connection and keeps log selection and scroll state.
+            Show(() => Browser != null || Engine != null, () => LogDock().Enabled(() => !Saving)), HRule(), Status())
             .OnKeyDown(LogKey)
             .OnKeyDown(FilterKey)
             .Provide(UiLocale.Key, UiText.Locale)
@@ -83,6 +89,7 @@ internal sealed partial class Shell
             {
                 if (!IsActiveWorkspace || Saving) return;
                 if (Screen != Surface.Workspace) Screen = Surface.Workspace;
+                else if (DockMaximized) LogsMaximized = false;
                 else if (ClusterBack()) return;
                 else if (Selected != null) CloseDetail();
                 else Dock = false;
@@ -96,172 +103,202 @@ internal sealed partial class Shell
         Screen = Surface.Commands;
     }
 
-    internal const float TitleBarHeight = 40;
+    internal const float TitleBarHeight = TitleBarStyles.ExtendedHeight;
 
     Node TitleBar()
     {
-#if !FOREHOLD_WEB
-        Node Frame(VectorPath path, FrameHit hit, string label) =>
-            Row(Glyph(path, 14)).AlignItems(Align.Center).Justify(Justify.Center)
-                .Width(OperatingSystem.IsWindows() ? 46 : 24).Height(OperatingSystem.IsWindows() ? TitleBarHeight : 24)
-                .Background(OperatingSystem.IsWindows() ? ClearFill : ThemeColors.HoverFill)
-                .CornerRadius(OperatingSystem.IsWindows() ? 0 : 12)
-                .WindowButton(hit).AccessibleName(label).Hover(s => s.Background(
-                    hit == FrameHit.CloseButton ? ThemeColors.Critical : Line));
-#endif
-        return Row(
-            Row(Show(() => !window.SystemDrawsWindowButtons, () => Row(Logo(21), Title("Forehold")).Gap(9)
-                    .AlignItems(Align.Center).Padding(start: 16)),
-                Spacer(),
-                ActionIcon(I.ArrowLeft20Regular, Words.Back, () => Travel(-1)).TestId("back")
-                    .Enabled(() => !Saving && (KBack || Selected != null || Position > 0 || Screen != Surface.Workspace)),
-                ActionIcon(I.ArrowRight20Regular, Words.Forward, () => Travel(1)).TestId("forward")
-                    .Enabled(() => !Saving && (KForward != null || ForwardRow != null || Position < Last) && Screen == Surface.Workspace))
-                .Padding(() => new Insets(window.TitleBarInsets.Start, 0, 0, 0)).AlignItems(Align.Center).Grow(),
+        var history = Row(
+            ActionIcon(I.ArrowRight20Regular, Words.Forward, () => Travel(1)).TestId("forward")
+                .Enabled(() => !Saving && !DockMaximized && Screen == Surface.Workspace &&
+                    (KForward != null || ForwardRow != null || Position < Last)),
             Show(() => family != null && family.Active == this && Target != null, () =>
                 openTab = ActionIcon(I.Add20Regular, Separate, () => { if (Target is { } p) OpenSeparately(p); })
-                    .Enabled(() => family!.CanOpen).TestId("workspace-open")),
-            focusFallback = Hit(Row(Glyph(I.Search20Regular, 16), Text(Words.SearchResourcesAndCommands).MaxLines(1).Grow(),
+                    .Enabled(() => family!.CanOpen).TestId("workspace-open"))).Gap(4);
+        focusFallback = Button(Slot(() => Row(Glyph(I.Search20Regular, 16),
+                    Text(Words.SearchResourcesAndCommands).MaxLines(1).Grow(),
                     Text(OperatingSystem.IsMacOS() ? "⌘ K" : "Ctrl K").FontSize(11).Border(1, Line).Padding(4, 1).CornerRadius(3))
-                    .Gap(8).Padding(10, 0).Height(28).Width(() => Math.Min(520, window.Size.Width * .44f))
-                    .AlignItems(Align.Center).Foreground(Muted).Background(Paper).Border(1, Line).CornerRadius(6),
-                OpenCommands).TestId("commands").Enabled(() => Ready && !Saving),
+                .Gap(8).AlignItems(Align.Center).AlignSelf(Align.Stretch, Align.Center).Foreground(Muted),
+                Words.SearchResourcesAndCommands), OpenCommands)
+            .MaxWidth(520).TestId("commands").Enabled(() => Ready && !Saving);
+        var bar = FluentUI.TitleBar("Forehold", icon: Logo(16), leftHeader: history, content: focusFallback,
 #if FOREHOLD_WEB
-            Row(Spacer(), SubtleButton(MainApp.Web.SignOut, SignOut).TestId("logout"))
-                .Padding(end: 12).Grow().AlignItems(Align.Center))
-            .AlignItems(Align.Center).Gap(8).Height(40).Background(Bar);
-#else
-            Row(Spacer(), Show(() => !window.SystemDrawsWindowButtons, () => Row(
-                Frame(I.Subtract20Regular, FrameHit.MinimizeButton, Words.Minimize),
-                Frame(I.Square20Regular, FrameHit.MaximizeButton, Words.Maximize),
-                Frame(I.Dismiss20Regular, FrameHit.CloseButton, Words.Close))
-                .Gap(OperatingSystem.IsWindows() ? 0 : 8).Padding(end: OperatingSystem.IsWindows() ? 0 : 12)))
-                .Grow().AlignItems(Align.Center))
-            .AlignItems(Align.Center).Gap(8).Height(TitleBarHeight).WindowDrag().Background(Bar);
+            rightHeader: SubtleButton(MainApp.Web.SignOut, SignOut).TestId("logout"),
 #endif
+            onBack: () => Travel(-1),
+            isBackEnabled: () => !Saving && (DockMaximized || KBack || Selected != null || Position > 0 || Screen != Surface.Workspace))
+            .ContentAlignment(Align.Stretch).Background(Bar);
+        bar.BackButton!.TestId("back");
+#if FOREHOLD_WEB
+        bar.CaptionButtons.Visible(false);
+#endif
+        return bar.TestId("title-bar");
     }
 
     bool Connected => Engine != null || Browser != null || NativeConnected;
 
-    static IEnumerable<object> RailItems(Profile[] profiles)
+    sealed record RailEntry(string Key, Profile? Profile = null, Avatar? Avatar = null);
+
+    IEnumerable<RailEntry> RailItems()
     {
-        var groups = profiles.GroupBy(ProfileGroup).OrderBy(g => g.Key).ToArray();
+        var groups = Environments.GroupBy(ProfileGroup).OrderBy(g => g.Key).ToArray();
         foreach (var group in groups)
         {
+            if (groups.Length > 1 || group.Key == 2)
 #if FOREHOLD_WEB
-            if (groups.Length > 1 || group.Key == 2) yield return group.Key switch
-            {
-                0 => Words.K8s, 1 => MainApp.Web.Engines, _ => LocalText("Nodes", "诊断")
-            };
+                yield return new(group.Key switch
+                {
+                    0 => Words.K8s, 1 => MainApp.Web.Engines, _ => LocalText("Nodes", "诊断")
+                });
 #else
-            if (groups.Length > 1 || group.Key == 2) yield return GroupTitle(group.Key);
+                yield return new(GroupTitle(group.Key));
 #endif
-            foreach (var item in group) yield return item;
+            foreach (var item in group)
+                yield return new(item.Id.ToString(), item, item.Target is KubeconfigTarget ? files.AvatarFor(item.Id) : null);
         }
     }
 
     int IssueCount => !Options.ShowIssues ? 0 : Browser != null ? Snapshot?.Value?.Issues ?? 0
         : Engine == null ? 0 : (Data?.Totals ?? Data?.Source?.Totals ?? containers?.Totals)?.Issues ?? 0;
 
-    Node Rail()
+    Node ConnectionBadge(Profile profile, Avatar? picture)
     {
-        Node Entry(Profile profile)
+        bool Selected() => Target?.Id == profile.Id;
+        var avatar = picture != null ? AvatarView(Name(profile), picture, 32, Selected)
+            : Row(Glyph(IsNative(profile) ? I.Server20Regular : ApiName(profile) == "Docker"
+                ? I.BoxMultiple20Regular : I.CubeMultiple20Regular, 22))
+                .Width(32).Height(32).CornerRadius(8).Justify(Justify.Center).AlignItems(Align.Center)
+                .Background(() => Selected() ? Blue : ClearFill)
+                .Foreground(() => Selected() ? ThemeColors.OnAccent : Muted);
+        return Stack(avatar.Transition(StyleProperties.Background, FluentMotion.ButtonBackground)
+                .AlignSelf(Align.Center, Align.Center),
+            Show(() => Selected() && Connected, () => Absolute(
+                Show(() => IssueCount > 0,
+                    () => InfoBadge(() => IssueCount, InfoBadgeSeverity.Critical).End(0).Top(0).TestId("issues"),
+                    () => InfoBadge(InfoBadgeSeverity.Success).End(2).Bottom(2).TestId("connected-dot")))
+                .AlignSelf(Align.Stretch, Align.Stretch))).Height(42);
+    }
+
+    Node ConnectionNavigation(Func<Node> content)
+    {
+        NavigationEntry Item(RailEntry entry)
         {
-            bool Selected() => Target == profile;
-            var avatar = profile.Target is KubeconfigTarget ? ClusterAvatar(profile, 34, Selected)
-                : Row(Glyph(IsNative(profile) ? I.Server20Regular : ApiName(profile) == "Docker"
-                    ? I.BoxMultiple20Regular : I.CubeMultiple20Regular, 22))
-                    .Width(34).Height(34).CornerRadius(9).Justify(Justify.Center).AlignItems(Align.Center)
-                    .Background(() => Selected() ? Blue : ClearFill)
-                    .Foreground(() => Selected() ? ThemeColors.OnAccent : Muted);
-            return Hit(Stack(
-                    avatar.AlignSelf(Align.Center, Align.Center),
-                    Show(() => Selected() && Connected, () => Absolute(
-                        Show(() => IssueCount > 0,
-                            () => Text(() => IssueCount > 99 ? "99+" : IssueCount.ToString()).FontSize(10)
-                                .Background(ThemeColors.Critical).Color(Color.White).FontWeight(600)
-                                .Padding(4, 1).CornerRadius(8).Border(1, Bar).End(3).Top(1).TestId("issues"),
-                            () => Row().Width(11).Height(11).CornerRadius(6).Background(ThemeColors.Success)
-                                .Border(2, Bar).End(7).Bottom(4).TestId("connected-dot")))
-                        .AlignSelf(Align.Stretch, Align.Stretch)))
-                    .Height(46).CornerRadius(7),
-                () => Choose(profile)).ToolTip($"{Name(profile)} · {Description(profile)}")
-                .ContextMenu(MenuFlyoutItem(Separate, () => OpenSeparately(profile), I.Add20Regular,
-                        isEnabled: () => family?.CanOpen == true && IsActiveWorkspace),
-                    MenuFlyoutItem(Words.ManageConnection, () => ManageProfile(profile), I.Edit20Regular),
-                    MenuFlyoutItem(Words.RemoveConnection, () => ManageProfile(profile, true), I.Delete20Regular))
-                .AccessibleName(Name(profile)).TestId($"profile-{profile.Id}");
+            if (entry.Key is "add" or "settings")
+            {
+                bool add = entry.Key == "add";
+                return NavigationViewItem(add ? Words.AddConnection : Words.Settings)
+                    .RowContent(() => Stack(Glyph(add ? I.Add20Regular : I.Settings20Regular))
+                        .AlignItems(Align.Center).Height(36))
+                    .ItemContainer(row => row.TestId(entry.Key));
+            }
+            if (entry.Profile is not { } profile)
+                return NavigationViewItemHeader(Slot(() => Text(entry.Key).FontSize(11).MaxLines(1)
+                    .Color(Muted).TextAlign(TextAlignment.Center), entry.Key));
+
+            // The framework keeps the container by ID across alias and avatar edits.
+            // Resolve menu actions against the current profile, not its old label.
+            Profile Current() => Environments.FirstOrDefault(p => p.Id == profile.Id) ?? profile;
+            return NavigationViewItem(Name(profile)).RowContent(() => ConnectionBadge(profile, entry.Avatar))
+                .ItemContainer(row => row.TestId($"profile-{profile.Id}")
+                    .ToolTip(() => Text(() => $"{Name(Current())} · {Description(Current())}"))
+                    .ContextMenu(MenuFlyoutItem(Separate, () => OpenSeparately(Current()), I.Add20Regular,
+                            isEnabled: () => family?.CanOpen == true && IsActiveWorkspace),
+                        MenuFlyoutItem(Words.ManageConnection, () => ManageProfile(Current()), I.Edit20Regular),
+                        MenuFlyoutItem(Words.RemoveConnection, () => ManageProfile(Current(), true), I.Delete20Regular)));
         }
-        return Column(
-            Show(() => window.SystemDrawsWindowButtons, () => Logo(26).AlignSelf(Align.Center)),
-            List(() => RailItems(Environments),
-                p => p is Profile { Target: KubeconfigTarget } k ? (k, files.AvatarFor(k.Id)) : p,
-                p => p is Profile item ? Entry(item) : Row(Caption((string)p)).Height(46).AlignItems(Align.Center).Justify(Justify.Center)).ItemExtent(46).Grow().TestId("rail"),
-            ActionIcon(I.Add20Regular, Words.AddConnection, () => Edit(null)).AlignSelf(Align.Center).TestId("add"),
-            HRule(),
-            ActionIcon(I.Settings20Regular, Words.Settings, () => Screen = Screen == Surface.Settings ? Surface.Workspace : Surface.Settings)
-                .AlignSelf(Align.Center).TestId("settings"))
-            .Width(55).Padding(0, 9).Gap(9).Background(Bar);
+
+        void Select(string key)
+        {
+            if (key == "add") Edit(null);
+            else if (key == "settings") Screen = Screen == Surface.Settings ? Surface.Workspace : Surface.Settings;
+            else if (Guid.TryParse(key, out var id) && Environments.FirstOrDefault(p => p.Id == id) is { } profile)
+                Choose(profile);
+        }
+
+        string? Selected() => Screen == Surface.Settings ? "settings" : (family?.Active.Target ?? Target)?.Id.ToString();
+        var navigation = NavigationView<RailEntry, string>(Selected, Select, RailItems, entry => entry.Key, Item, content,
+                footerItems: () => [new("add"), new("settings")], paneMode: NavigationPaneMode.Left)
+            .PaneToggleButtonVisible(false).PaneAccessibleName(Words.Connections)
+            .OpenPaneLength(72).Background(Bar).Grow().TestId("rail");
+        Effect.Start(() =>
+        {
+            if (IsActiveWorkspace && Target is { } target)
+                navigation.BringItemIntoView(target.Id.ToString());
+        });
+        return navigation;
     }
 
     static (string Title, VectorPath Icon) Label(Section section) => section switch
     {
         Section.Overview => (Words.Overview, I.Home20Regular),
         Section.Containers => (Words.Containers, I.Box20Regular),
-        Section.Projects => (Words.Projects, I.Folder20Regular),
+        Section.Projects => ("Compose", I.Folder20Regular),
         Section.Images => (Words.Images, I.ImageMultiple20Regular),
         Section.Networks => (Words.Networks, I.VirtualNetwork20Regular),
         Section.Volumes => (Words.Volumes, I.HardDrive20Regular),
         _ => (Words.Pods, I.CubeMultiple20Regular)
     };
 
-    Node Nav(Section section)
+    Node EngineNavigation(Profile profile, Func<Node> content)
     {
-        var (text, icon) = Label(section);
-        return Hit(Row(Row().Width(3).Height(20).CornerRadius(2).Background(() => Area == section ? Blue : ClearFill),
-                Glyph(icon), Text(text).Grow(), Text(() => Area == section && section != Section.Overview ? Data?.Rows.Length.ToString() ?? "" : "")
-                    .FontSize(12).Color(Muted))
-            .Height(34).Gap(9).AlignItems(Align.Center).Padding(end: 12)
-            .Background(() => Area == section ? ThemeColors.HoverFill : ClearFill)
-            .CornerRadius(5), () => Navigate(section)).TestId($"nav-{section}");
-    }
-
-    Node Sidebar(Profile p)
-    {
-        var kind = ApiName(p);
-#if !FOREHOLD_WEB
-        string EngineCaption()
+        NavigationViewItem Item(Section section)
         {
-            var target = EngineTarget(p);
-            if (!SupportsTransport(target)) return $"{kind} · {Words.Unsupported}";
-            if (Engine is { } reader && !VerifiedReader(reader)) return $"{kind} · {Words.ReadOnly}";
-            return $"{kind} · {TransportName(target)}";
+            var (label, icon) = Label(section);
+            return NavigationViewItem(section.ToString(), label, icon,
+                section == Section.Overview ? null :
+                    InfoBadge(() => Area == section ? Data?.Rows.Length ?? -1 : -1, InfoBadgeSeverity.Informational),
+                () => Engine != null);
         }
-#endif
-        return Column(
-            Row(Glyph(I.Server20Regular), Title(Name(p)).Grow(), Show(() => p.Production, () => Pill(Words.Prod)),
-                ActionIcon(I.MoreHorizontal20Regular, Words.ManageConnection, () => Edit(p)).TestId("manage"))
-                .Height(44).Padding(12, 0).Gap(7).AlignItems(Align.Center),
-            HRule(),
+
+        var entries = new List<NavigationEntry> { Item(Section.Overview), Item(Section.Containers), Item(Section.Projects) };
+        if (Engine?.Kind == EngineKind.Podman) entries.Add(Item(Section.Pods));
+        entries.AddRange([NavigationViewItemSeparator(), Item(Section.Images), Item(Section.Volumes), Item(Section.Networks)]);
+        string CaptionText(bool compact)
+        {
+            var kind = ApiName(profile);
 #if FOREHOLD_WEB
-            Column(Caption(kind).Padding(10, 6),
+            return kind;
 #else
-            Column(Text(EngineCaption).FontSize(12).Color(Muted).MaxLines(1).Padding(10, 6).TestId("engine-caption"),
+            var target = EngineTarget(profile);
+            var access = !SupportsTransport(target) ? Words.Unsupported :
+                Engine is { } reader && !VerifiedReader(reader) ? Words.ReadOnly : TransportName(target);
+            // A remote profile name need not identify its engine. Keep both
+            // the engine and the short transport name in the compact pane.
+            return compact && access is not ("SSH" or "mTLS") ? access : $"{kind} · {access}";
 #endif
-                Nav(Section.Overview), Nav(Section.Containers), Nav(Section.Projects),
-                Show(() => Engine?.Kind == EngineKind.Podman, () => Nav(Section.Pods)),
-                HRule(), Nav(Section.Images), Nav(Section.Volumes), Nav(Section.Networks))
-                .Padding(6).Gap(3).Enabled(() => Engine != null),
-            Spacer())
-            .Width(() => window.Size.Width < 1000 ? 174 : 223).Background(Side);
+        }
+
+        // Alias edits must not remount the resource list, editor or dock.
+        var caption = Text("").FontSize(12).Color(Muted).MaxLines(1)
+            .ToolTip(() => Text(() => CaptionText(false))).TestId("engine-caption");
+        var header = Row(Column(Text(() => Name(Target ?? profile)).FontSize(14).FontWeight(600).MaxLines(1)
+                    .ToolTip(() => Text(() => Name(Target ?? profile))), caption).Grow(),
+            ActionIcon(I.MoreHorizontal20Regular, Words.ManageConnection, () => Edit(Target ?? profile)).TestId("manage"))
+            .AlignItems(Align.Center);
+        var navigation = NavigationView(() => Area.ToString(), key => Navigate(Enum.Parse<Section>(key)),
+                [.. entries], content, paneMode: NavigationPaneMode.Left, paneHeader: header)
+            .OpenPaneLength(218).PaneResizable(168, 300)
+            .PaneAccessibleName(Words.ResourceNavigation).Background(Side).Grow().TestId("engine-navigation");
+        header.Width(() => navigation.OpenPaneLength - 62);
+        caption.FontSize(() => navigation.OpenPaneLength < 210 ? 11 : 12);
+        Effect.Start(() => caption.Content = CaptionText(navigation.OpenPaneLength < 210));
+        Effect.Start(() =>
+        {
+            var compact = window.Size.Width < 1000;
+            var width = Reactive.Untracked(() => navigation.OpenPaneLength);
+            if (width is 178 or 218) navigation.OpenPaneLength = compact ? 178 : 218;
+        });
+        return navigation;
     }
 
     Node Workspace()
     {
         // Keep the selected project and any open reference dialog mounted across metadata edits.
         if (Engine is { } engine)
-            return Row(Show(() => Options.Navigation, () => Row(Dynamic(() => Sidebar(LiveProfile(engine.Lease))), VRule())),
-                Column(Dynamic(Resources), Show(() => Dock, ActivityDock), LogDock()).Grow()).Grow();
+        {
+            Node Content() => Column(Dynamic(() => PageEntrance(Resources())), Show(() => Dock, ActivityDock))
+                .Background(Paper).Grow();
+            return Show(() => Options.Navigation, () => EngineNavigation(engine.Lease.Profile, Content), Content);
+        }
         if (Target is not { } profile)
             return Center(Logo(78), Text(Words.WelcomeToForehold).FontSize(23).FontWeight(600),
 #if FOREHOLD_WEB
@@ -276,23 +313,18 @@ internal sealed partial class Shell
                 Caption(Words.ConnectHint));
         if (profile.Target is KubeconfigTarget) return ClusterPanel(profile);
         if (IsNative(profile)) return NativeWorkspace(profile);
-        return Row(Show(() => Options.Navigation, () => Row(Sidebar(profile), VRule())),
-#if !FOREHOLD_WEB
-                ReviewedEngine(profile) ? Dynamic(() => EngineApproval(profile)).Grow() :
-#endif
-                Center(Logo(58), Text(Name(profile)).FontSize(22).FontWeight(600).MaxLines(2),
-                    Text($"{ApiName(profile)}  ·  {Destination(profile)}").Wrap().MaxLines(6).SelectionArea(),
-                    Show(() => profile.Production, () => Pill(Words.Production)),
-#if FOREHOLD_WEB
-                    Text(MainApp.Web.Trust).Wrap().Color(Muted),
-#else
-                    Text(Words.SocketTrust).Wrap().Color(Muted),
-#endif
-                    Show(() => Error.Length > 0, () => Text(() => Error).Wrap().Color(ThemeColors.Critical)),
-                    Show(() => Connecting, () => Button(Words.CancelConnection, DisconnectActive).TestId("cancel-open"),
-                        () => Row(AccentButton(Words.Connect, Connect).TestId("connect"),
-                            Button(Words.EditConnection, () => Edit(profile))).Gap(8)))).Grow();
+        return Show(() => Options.Navigation, () => EngineNavigation(profile, () => ConnectionState(profile)),
+            () => ConnectionState(profile));
     }
+
+    Node ConnectionState(Profile profile) => Show(() => Connecting || OpenRequested,
+        () => Center(ProgressRing(), Text(Words.Connecting).LiveRegion().TestId("connecting")),
+        () => Center(profile.Target is KubeconfigTarget ? Image(ConnectionMarks.Kubernetes).Width(54).Height(54) : Logo(58),
+            Text(Name(profile)).FontSize(22).FontWeight(600).MaxLines(2),
+            Text(Description(profile)).Wrap().MaxLines(6).SelectionArea(),
+            Text(() => Error.Length > 0 ? Error : Words.Disconnected).Wrap().Color(ThemeColors.Critical).LiveRegion(),
+            Row(AccentButton(Words.Retry, () => Choose(profile)).TestId("retry-connection"),
+                Button(Words.Edit, () => ManageProfile(profile)).TestId("edit-connection")).Gap(8)));
 
     string StatusLabel()
     {
@@ -330,31 +362,28 @@ internal sealed partial class Shell
         Show(() => !Options.Navigation && Target != null, () =>
             ActionIcon(I.PanelLeft20Regular, Words.ResourceNavigation, () => _ = Apply(Options with { Navigation = true }))
                 .Height(24).TestId("restore-sidebar")),
-        Hit(Row(Show(() => Target != null, () => Icon(I.Circle20Filled).Width(8).Height(8)
+        SubtleButton(Slot(() => Row(Show(() => Target != null, () => Icon(I.Circle20Filled).Width(8).Height(8)
                     .Color(() => Connected ? ThemeColors.Success : Muted)),
                 Text(StatusLabel).MaxLines(1).MaxWidth(() => window.Size.Width * .42f).TestId("target"),
                 Show(() => Target != null, () => Glyph(I.ChevronUp20Regular, 12)))
-            .AlignItems(Align.Center).Gap(7).Padding(6, 3).CornerRadius(4), ShowSessionDetails)
-            .Enabled(() => Target != null).AccessibleName(Words.ConnectionDetails).ToolTip(Words.ConnectionDetails)
+            .AlignItems(Align.Center).Gap(7), Words.ConnectionDetails), ShowSessionDetails)
+            .Padding(6, 0).Height(26).Enabled(() => Target != null).ToolTip(Words.ConnectionDetails)
             .TestId("session-details"),
         Spacer(),
         Show(() => LogTabs.Length > 0, () =>
-            Hit(Row(Glyph(I.PanelBottom20Regular, 15), Text(() => $"{Words.Logs} ({LogTabs.Length})"))
-                .AlignItems(Align.Center).Gap(5).Padding(5, 3), ToggleLogs).TestId("logs-toggle")),
+            SubtleButton(Slot(() => Row(Glyph(I.PanelBottom20Regular, 15), Text(() => $"{Words.Logs} ({LogTabs.Length})"))
+                .AlignItems(Align.Center).Gap(5), Words.Logs), ToggleLogs).Height(26).Padding(5, 0).TestId("logs-toggle")),
         Show(() => Connected || NativeLease != null, () =>
-            Hit(Row(Glyph(I.TaskListSquareLtr20Regular, 15),
+            SubtleButton(Slot(() => Row(Glyph(I.TaskListSquareLtr20Regular, 15),
                     Text(() => Activities.Length == 0 ? Words.Tasks : $"{Words.Tasks} ({Activities.Length})"))
-                .AlignItems(Align.Center).Gap(5).Padding(5, 3).CornerRadius(4), () =>
+                .AlignItems(Align.Center).Gap(5), Words.Tasks), () =>
                 {
                     if (!IsActiveWorkspace) return;
                     Dock = !Dock;
-                    if (Dock) LogsCollapsed = true;
+                    if (Dock) { LogsCollapsed = true; LogsMaximized = false; }
                     Screen = Surface.Workspace;
                     UpdateTasks();
-                }).TestId("dock")),
-        Show(() => family != null && family.Tabs.Length == 1 && Target != null, () =>
-            ActionIcon(I.Dismiss20Regular, CloseTab, () => _ = family!.CloseAsync(this))
-                .Height(24).Enabled(() => family!.CanChange).TestId($"workspace-close-{number}")))
+                }).Height(26).Padding(5, 0).TestId("dock")))
         .AlignItems(Align.Center).Padding(8, 0).Gap(8).Height(28).Background(Bar).Foreground(Muted).FontSize(12);
 
     Node ActivityDock() => Column(HRule(),

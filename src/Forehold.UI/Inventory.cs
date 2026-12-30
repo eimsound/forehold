@@ -6,6 +6,8 @@ namespace Forehold.Desktop;
 
 internal enum Section { Containers, Projects, Images, Volumes, Networks, Pods, Overview }
 
+internal enum InventoryFilter { All, Running, Stopped, Attention, Tagged, Untagged, Compose }
+
 internal readonly record struct PortQuery(int Number, string? HostProtocol)
 {
     public static PortQuery Parse(string query)
@@ -39,6 +41,36 @@ internal sealed class ResourceRow(string id, string[] cells, string? subtitle = 
     public ServiceMember[]? Entries { get; init; }
     public ProjectAssets? Assets { get; init; }
     public int Attention { get; init; }
+    public string? ComposeProject { get; init; }
+    public string[] Digests { get; init; } = [];
+    public ResourceRow[] RelatedContainers { get; init; } = [];
+
+    public string DisplayName(string query)
+    {
+        if (tags is { Length: 0 }) return Words.Untagged;
+        if (tags is { Length: > 1 } && !string.IsNullOrWhiteSpace(query))
+        {
+            query = query.Trim();
+            foreach (var tag in tags)
+                if (tag.Contains(query, StringComparison.OrdinalIgnoreCase)) return tag;
+        }
+        return cells[0];
+    }
+
+    public bool Includes(InventoryFilter filter) => filter switch
+    {
+        InventoryFilter.All => true,
+        InventoryFilter.Running => Cells[1] is "running" or "Running",
+        InventoryFilter.Stopped => Cells[1] is "created" or "Created" or "configured" or "Configured" or
+            "exited" or "Exited" or "stopped" or "Stopped" or "dead" or "Dead",
+        InventoryFilter.Attention => Attention > 0 || Cells[1] is "paused" or "Paused" or "removing" or
+            "unknown" or "Unknown" or Inventory.Unknown || Container is { } item &&
+            (item.State is "dead" or "restarting" || Inventory.Unhealthy(item)),
+        InventoryFilter.Tagged => tags is { Length: > 0 },
+        InventoryFilter.Untagged => tags is { Length: 0 },
+        InventoryFilter.Compose => ComposeProject != null,
+        _ => false
+    };
 
     public bool Matches(string query, PortQuery port, bool matchLocalizedState, CancellationToken token)
     {
@@ -69,7 +101,8 @@ internal sealed class ResourceRow(string id, string[] cells, string? subtitle = 
         if (matchLocalizedState && Entries == null && EngineState(cells[1]).Contains(query, StringComparison.Ordinal)) return true;
         if (container != null)
         {
-            if (container.PodId?.Contains(query, StringComparison.OrdinalIgnoreCase) == true ||
+            if (container.ImageId?.Contains(query, StringComparison.OrdinalIgnoreCase) == true ||
+                container.PodId?.Contains(query, StringComparison.OrdinalIgnoreCase) == true ||
                 container.PodName?.Contains(query, StringComparison.OrdinalIgnoreCase) == true ||
                 container.ManagedBy != ContainerManager.None && container.ManagedBy.ToString().Contains(query, StringComparison.OrdinalIgnoreCase)) return true;
             if (container.OneOff == true && (query.Equals("one-off", StringComparison.OrdinalIgnoreCase) ||
@@ -83,9 +116,17 @@ internal sealed class ResourceRow(string id, string[] cells, string? subtitle = 
             foreach (var name in container.Names)
                 if (name.Contains(query, StringComparison.OrdinalIgnoreCase)) return true;
         }
+        foreach (var digest in Digests)
+            if (digest.Contains(query, StringComparison.OrdinalIgnoreCase)) return true;
         if (tags != null)
             foreach (var tag in tags)
                 if (tag.Contains(query, StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (var related in RelatedContainers)
+        {
+            token.ThrowIfCancellationRequested();
+            if (related.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                related.Cells[0].Contains(query, StringComparison.OrdinalIgnoreCase)) return true;
+        }
         return false;
     }
 }
@@ -108,6 +149,7 @@ internal sealed partial record Inventory(ResourceRow[] Rows, DateTime At, Totals
     };
 
     static string Short(string id) => id[..Math.Min(id.Length, 12)];
+    internal static string? ImageKey(string? id) => id?.StartsWith("sha256:", StringComparison.Ordinal) == true ? id[7..] : id;
 
     static string Range(long start, long count) => start <= 0 ? Unknown :
         count <= 1 ? $"{start}" : $"{start}–{start + count - 1}";
@@ -136,18 +178,41 @@ internal sealed partial record Inventory(ResourceRow[] Rows, DateTime At, Totals
             return new(containers.index.Get(containers.Rows, token), containers.At, Source: containers);
         }
 
+        // Only correlate exact IDs already observed in this session. Tags and
+        // names can be reassigned and a missing link does not establish non-use.
+        var links = new Dictionary<string, ResourceRow[]>(StringComparer.Ordinal);
+        if (containers != null && section is Section.Images or Section.Pods)
+        {
+            foreach (var group in containers.Rows.GroupBy(r => section == Section.Images
+                ? ImageKey(r.Container?.ImageId) : r.Container?.PodId, StringComparer.Ordinal))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!string.IsNullOrEmpty(group.Key)) links.Add(group.Key, group.ToArray());
+            }
+        }
+
         IEnumerable<ResourceRow> rows = section switch
         {
             Section.Containers or Section.Overview => (await engine.ListAsync(token)).Select(ContainerRow),
             Section.Images => (await engine.ImagesAsync(token)).Values.Select(i =>
                 new ResourceRow(i.Id, [i.Tags.FirstOrDefault() ?? Words.Untagged, Size(i.Bytes), i.Id],
-                    Short(i.Id.Replace("sha256:", "")), bytes: i.Bytes, tags: i.Tags.Length <= PageSize ? [.. i.Tags] : throw new InventoryTooLargeException())),
+                    Short(ImageKey(i.Id)!), bytes: i.Bytes, tags: i.Tags.Length <= PageSize ? [.. i.Tags] : throw new InventoryTooLargeException())
+                {
+                    Digests = i.RepoDigests.Length <= PageSize ? [.. i.RepoDigests] : throw new InventoryTooLargeException(),
+                    RelatedContainers = links.GetValueOrDefault(ImageKey(i.Id)!, [])
+                }),
             Section.Networks => (await engine.NetworksAsync(token)).Values.Select(n =>
-                new ResourceRow(n.Id, [n.Name ?? Unknown, n.Driver ?? Unknown, n.Id])),
+                new ResourceRow(n.Id, [n.Name ?? Unknown, n.Driver ?? Unknown, n.Project ?? Unknown, n.Id])
+                    { ComposeProject = n.Project }),
             Section.Volumes => (await engine.VolumesAsync(token)).Values.Select(v =>
-                new ResourceRow(v.Name, [v.Name, v.Driver ?? Unknown])),
+                new ResourceRow(v.Name, [v.Name, v.Driver ?? Unknown, v.Project ?? Unknown, v.Mountpoint ?? Unknown])
+                    { ComposeProject = v.Project }),
             Section.Pods => (await engine.PodsAsync(token)).Values.Select(p =>
-                new ResourceRow(p.Id, [p.Name ?? Unknown, p.Status ?? Unknown, p.InfraId ?? Unknown], Short(p.Id))),
+                new ResourceRow(p.Id, [p.Name ?? Unknown, p.Status ?? Unknown, p.InfraId ?? Unknown], Short(p.Id))
+                {
+                    RelatedContainers = links.GetValueOrDefault(p.Id, []),
+                    Attention = p.Status is "degraded" or "Degraded" or "dead" or "Dead" or "Error" or "error" ? 1 : 0
+                }),
             _ => throw new ArgumentOutOfRangeException(nameof(section))
         };
         var result = new List<ResourceRow>();
@@ -166,6 +231,7 @@ internal sealed partial record Inventory(ResourceRow[] Rows, DateTime At, Totals
             Budget(row.Subtitle);
             if (row.Container is { } item)
             {
+                Budget(item.ImageId);
                 Budget(item.PodId);
                 Budget(item.PodName);
                 foreach (var name in item.Names) Budget(name);
@@ -175,6 +241,7 @@ internal sealed partial record Inventory(ResourceRow[] Rows, DateTime At, Totals
                 if (item.State == "exited") exited++;
                 if (!string.IsNullOrWhiteSpace(item.Project)) labels.Add(item.Project);
             }
+            foreach (var digest in row.Digests) Budget(digest);
             if (row.Tags != null)
                 foreach (var tag in row.Tags) Budget(tag);
             if (result.Count == Limit || characters > 32_000_000) throw new InventoryTooLargeException();
@@ -184,18 +251,18 @@ internal sealed partial record Inventory(ResourceRow[] Rows, DateTime At, Totals
             ? new Totals(runningCount, exited, labels.Count, issues) : null);
     }
 
-    public ResourceRow[] Filter(string query, TableViewSort sort, Section section, bool running, CancellationToken token)
+    public (ResourceRow[] Rows, int Matches) Filter(string query, TableViewSort sort, Section section, InventoryFilter filter, CancellationToken token)
     {
         query = query.Trim();
         var port = section is Section.Containers or Section.Projects ? PortQuery.Parse(query) : default;
-        if (query.Length == 0 && sort.Count == 0 && !running)
-            return Collapsed == null ? Rows : GroupedRows(Rows, false, token);
+        if (query.Length == 0 && sort.Count == 0 && filter == InventoryFilter.All)
+            return (Collapsed == null ? Rows : GroupedRows(Rows, false, token), Rows.Length);
         var matchLocalizedState = Chinese && section is Section.Containers or Section.Pods or Section.Projects;
         var result = new List<ResourceRow>();
         foreach (var item in Rows)
         {
             token.ThrowIfCancellationRequested();
-            if ((!running || item.Container?.State == "running") && item.Matches(query, port, matchLocalizedState, token)) result.Add(item);
+            if (item.Includes(filter) && item.Matches(query, port, matchLocalizedState, token)) result.Add(item);
         }
         if (sort.Count > 0)
         {
@@ -220,7 +287,7 @@ internal sealed partial record Inventory(ResourceRow[] Rows, DateTime At, Totals
                 return StringComparer.Ordinal.Compare(a.Id, b.Id);
             });
         }
-        return Collapsed == null ? result.ToArray() : GroupedRows(result, sort.Count > 0, token);
+        return (Collapsed == null ? result.ToArray() : GroupedRows(result, sort.Count > 0, token), result.Count);
     }
 }
 

@@ -9,7 +9,7 @@
 1. 点击连接栏的「+」，在「引擎与集群」中选择「Docker」或「Podman」，再点「在本机安装 Docker…」或「在本机安装 Podman…」。编辑已有连接时没有此入口。
 2. 查看系统、安装源、命令、所需权限和影响。macOS 和 Windows 请按下方[手动安装步骤](#windows-和-macos)操作。只有 Linux 可执行方案可以确认，五分钟后需要重新预览。
 3. 点击「确认在本机安装」后，仅在系统授权窗口或独立终端内授权。「取消安装」会请求停止后续步骤，已启动的命令可能继续执行，已做的更改会保留。
-4. 命令完成后核对本机服务和套接字。Forehold 不会自动建立连接或修改用户组。请返回[添加连接](desktop.md)，填写「连接名称」和 Unix 套接字绝对路径，保存后点击「连接」。
+4. 命令完成后核对本机服务和套接字。Forehold 不会自动建立连接或修改用户组。请返回[添加连接](desktop.md)，填写「连接名称」和 Unix 套接字绝对路径，核对后保存即可连接。
 
 如果结果显示「部分完成」或「结果未知」，先检查系统包管理器的日志，再决定是否重试。使用 Konsole 时请先在终端核对结果，再关闭终端窗口。Forehold 只能获取终端退出码，因此即使安装成功也会显示「结果未知」。
 
@@ -92,6 +92,6 @@ Konsole 需要绝对路径形式的 `HOME`，供 [KDE 配置](https://github.com
 
 1. 自行启动 Docker Desktop，在「添加连接 → 按产品连接」中选择「Docker Desktop」，核对标题「Docker Desktop · Docker API」。macOS 请核对 [`~/.docker/run/docker.sock`](https://docs.docker.com/desktop/setup/install/mac-permission-requirements/) 展开后的实际绝对路径。Windows 请核对[本机管道](https://docs.docker.com/desktop/troubleshoot-and-support/faqs/general) `npipe:////./pipe/docker_engine`。
 2. Podman 用户请先核对虚拟机名称和 rootless / rootful 模式。仅在需要创建默认虚拟机时运行 `podman machine init`（会下载镜像），仅在已停止时运行 `podman machine start`。用 [`podman machine inspect`](https://docs.podman.io/en/latest/markdown/podman-machine-inspect.1.html) 核对端点，其他实例请指定实际名称。在「添加连接 → 按产品连接」中选择「Podman Machine」，核对标题「Podman Machine · Podman API」及「实例或配置档」。macOS 请填写 `ConnectionInfo.PodmanSocket.Path` 中的宿主机绝对路径。Windows 请将 `ConnectionInfo.PodmanPipe.Path` 中的 `\\.\pipe\` 前缀替换为 `npipe:////./pipe/`。在 Linux 或 macOS 上也可填写包含远端套接字路径的 SSH URI。没有对应端点时先检查机器配置。
-3. 保存后，在[「核对目标」](remote-connections.md#核对目标)页复核实例、权限和地址，点击「连接」。连接后即可使用目标支持的[引擎写入](desktop-engine.md)、[实时日志和终端](container-io.md#容器日志和终端)。请核实桥接服务的所有者和实际引擎主机。Windows 管道和 macOS 互操作仍需在对应平台验证。安装页不会探测引擎、启动虚拟机或修改连接。
+3. 保存前请[核对目标](remote-connections.md#核对目标)，确认实例、权限和地址。保存后会自动连接。连接后即可使用目标支持的[引擎写入](desktop-engine.md)、[实时日志和终端](container-io.md#容器日志和终端)。请核实桥接服务的所有者和实际引擎主机。Windows 管道和 macOS 互操作仍需在对应平台验证。安装页不会探测引擎、启动虚拟机或修改连接。
 
 Windows 也可以从「连接方式与导入 → 命名管道」入口连接。请选择管道实际提供的 Docker 或 Podman API。原生 Podman 需要 Libpod API 5.x。未指定类型的旧管道连接默认按 Docker 处理。

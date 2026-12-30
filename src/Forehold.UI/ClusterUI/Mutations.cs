@@ -13,8 +13,8 @@ internal sealed partial class Shell
         bool supported = pod || OffersVerb(item.Type, "get") && OffersVerb(item.Type, "update");
         return SubtleButton(label, () => MutateObject(owner, item, label, async () =>
             (await (pod ? owner.EvictPodAsync(item) : owner.RolloutAsync(item, Clusters.Rollout.Restart))).State))
-            .Enabled(() => supported && Fresh(item) && !Dispatching && !Saving && !Loading)
-            .ToolTip(supported ? Words.RequireUidAndVersion : "Kubernetes · get / update · " + Words.Unsupported)
+            .Enabled(() => owner.Direct && supported && Fresh(item) && !Dispatching && !Saving && !Loading)
+            .ToolTip(!owner.Direct ? SessionUnavailable : supported ? Words.RequireUidAndVersion : "Kubernetes · get / update · " + Words.Unsupported)
             .TestId(pod ? "evict" : "rollout");
     }
 
@@ -44,7 +44,7 @@ internal sealed partial class Shell
 
     async Task AggregateLogs(ResourceItem item)
     {
-        if (Browser is not { } owner || !Fresh(item)) return;
+        if (Browser is not { Direct: true } owner || !Fresh(item)) return;
         var container = new Signal<string>(item.ContainerCount == 0 ? "" : item.ContainerAt(0));
         if (await ShowPodReview(new ContentDialog
         {

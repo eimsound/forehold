@@ -97,9 +97,8 @@ public sealed partial class DialogTests : IDisposable
     {
         var shell = ui.Find<Shell>();
         ui.RunUntil(() => shell.Ready);
-        ui.Click("connect");
         ui.RunUntil(() => !shell.Connecting && !shell.Loading && !shell.Filtering);
-        ui.Click("nav-Projects");
+        ChooseSection(ui, Section.Projects);
         ui.RunUntil(() => !shell.Loading && !shell.Filtering);
         if (import)
         {
@@ -199,8 +198,9 @@ public sealed partial class DialogTests : IDisposable
         ui.Click("yaml-close");
         Capture(ui, "discard");
         ui.Click("yaml-discard");
-        ui.Expect("yaml-code").IsAbsent();
         Assert.False(ui.Find<Shell>().Saving);
+        ui.RunAnimations();
+        ui.Expect("yaml-code").IsAbsent();
         Assert.Equal(1, api.IdentityReads);
         Assert.Equal(saved, File.ReadAllText(Local("store.yml")));
     }
@@ -237,6 +237,8 @@ public sealed partial class DialogTests : IDisposable
         dialog.Draft.Text = Original;
         Assert.False(dialog.Dirty);
         ui.Press(Key.Escape);
+        Assert.False(ui.Find<Shell>().Saving);
+        ui.RunAnimations();
         ui.Expect("yaml-code").IsAbsent();
     }
 
@@ -318,7 +320,9 @@ public sealed partial class DialogTests : IDisposable
         ui.Click("yaml-save");
         Wait(ui, dialog);
         ui.Click("yaml-close");
-        ui.RunUntil(() => !dialog.IsMounted);
+        Assert.False(ui.Find<Shell>().Saving);
+        ui.RunAnimations();
+        Assert.False(dialog.IsMounted);
         Assert.Equal(dialog.Draft.Text, File.ReadAllText(Local("store.yml")));
     }
 

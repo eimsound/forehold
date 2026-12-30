@@ -5,7 +5,14 @@ using Fuju.Terminal;
 
 namespace Forehold.Desktop;
 
-internal enum Scheme { System, Light, Dark, Nord, Dracula, Solarized }
+// Numeric values are persisted. Keep the original six in their existing order.
+internal enum Scheme
+{
+    System, Light, Dark, Nord, Dracula, Solarized,
+    CatppuccinFrappe, CatppuccinLatte, CatppuccinMacchiato, CatppuccinMocha,
+    GruvboxDark, GruvboxLight, RosePine, RosePineDawn, RosePineMoon, SolarizedDark,
+    TokyoNight, TokyoNightDay, TokyoNightMoon, TokyoNightStorm
+}
 
 internal sealed record Appearance(ThemeMode Theme = ThemeMode.System, bool Compact = false,
     LanguageChoice Language = LanguageChoice.System)
@@ -45,50 +52,71 @@ internal sealed record Appearance(ThemeMode Theme = ThemeMode.System, bool Compa
         catch (JsonException) { return new(); }
     }
 
-    internal Theme ConsoleTheme(Theme inherited, Scheme scheme)
-    {
-        var theme = CodeTheme(inherited, scheme, ConsoleSize);
-        return scheme switch
-        {
-            Scheme.Nord => TerminalPalette.Nord.Apply(theme),
-            Scheme.Dracula => TerminalPalette.Dracula.Apply(theme),
-            Scheme.Solarized => TerminalPalette.SolarizedLight.Apply(theme),
-            _ => theme
-        };
-    }
+    internal static readonly TerminalPalette[] Palettes =
+    [
+        TerminalPalette.Nord, TerminalPalette.Dracula, TerminalPalette.SolarizedLight,
+        TerminalPalette.CatppuccinFrappe, TerminalPalette.CatppuccinLatte,
+        TerminalPalette.CatppuccinMacchiato, TerminalPalette.CatppuccinMocha,
+        TerminalPalette.GruvboxDark, TerminalPalette.GruvboxLight,
+        TerminalPalette.RosePine, TerminalPalette.RosePineDawn, TerminalPalette.RosePineMoon,
+        TerminalPalette.SolarizedDark, TerminalPalette.TokyoNight, TerminalPalette.TokyoNightDay,
+        TerminalPalette.TokyoNightMoon, TerminalPalette.TokyoNightStorm
+    ];
 
-    internal Theme LogTheme(Theme inherited)
-    {
-        var theme = ConsoleTheme(inherited, LogScheme);
-        return theme.With(b => b.Set(TerminalTheme.Foreground, theme.Get(EditorTokens.Foreground))
-            .Set(TerminalTheme.Background, theme.Get(EditorTokens.Background)));
-    }
+    internal Theme ConsoleTheme(Theme inherited, Scheme scheme) => CodeTheme(inherited, scheme, ConsoleSize);
+
+    internal Theme LogTheme(Theme inherited) => ConsoleTheme(inherited, LogScheme);
 
     internal Theme CodeTheme(Theme inherited, Scheme scheme, int size)
     {
-        var theme = inherited.Variant == ThemeVariant.HighContrast ? inherited : scheme switch
-        {
-            Scheme.Light or Scheme.Solarized => inherited.WithVariant(ThemeVariant.Light),
-            Scheme.Dark or Scheme.Nord or Scheme.Dracula => inherited.WithVariant(ThemeVariant.Dark),
-            _ => inherited
-        };
         var style = new TextStyle(Mono, size, size + 6);
+        if (inherited.Variant == ThemeVariant.HighContrast)
+            return inherited.With(b => b.Set(ThemeTextStyles.Code, style).Set(EditorTokens.Text, style));
+
+        var theme = scheme switch
+        {
+            Scheme.System => inherited,
+            Scheme.Light or Scheme.Solarized or Scheme.CatppuccinLatte or Scheme.GruvboxLight or
+                Scheme.RosePineDawn or Scheme.TokyoNightDay => inherited.WithVariant(ThemeVariant.Light),
+            _ => inherited.WithVariant(ThemeVariant.Dark)
+        };
+        var custom = scheme >= Scheme.Nord;
+        if (custom) theme = Palettes[scheme - Scheme.Nord].Apply(theme);
         return theme.With(b =>
         {
             b.Set(ThemeTextStyles.Code, style).Set(EditorTokens.Text, style);
-            if (theme.Variant == ThemeVariant.HighContrast) return;
-            var (background, foreground) = scheme switch
+            if (!custom)
             {
-                Scheme.Nord => (0x2e3440, 0xeceff4),
-                Scheme.Dracula => (0x282a36, 0xf8f8f2),
-                Scheme.Solarized => (0xfdf6e3, 0x455c64),
-                _ => theme.IsDark ? (0x1e1e1e, 0xe0e0e0) : (0xffffff, 0x24292f)
-            };
-            b.Set(EditorTokens.Background, Color.Hex((uint)background)).Set(EditorTokens.Foreground, Color.Hex((uint)foreground))
-                .Set(EditorTokens.Caret, Color.Hex((uint)foreground));
+                var foreground = Color.Hex(theme.IsDark ? 0xe0e0e0u : 0x24292fu);
+                var background = Color.Hex(theme.IsDark ? 0x1e1e1eu : 0xffffffu);
+                b.Set(EditorTokens.Background, background).Set(EditorTokens.Foreground, foreground)
+                    .Set(EditorTokens.Caret, foreground).Set(TerminalTheme.Foreground, foreground)
+                    .Set(TerminalTheme.Background, background);
+                return;
+            }
+            var ink = theme.Get(TerminalTheme.Foreground);
+            var paper = theme.Get(TerminalTheme.Background);
+            Color Accent(int index) => theme.Get(TerminalTheme.Ansi(index));
+            b.Set(EditorTokens.Background, paper).Set(EditorTokens.Foreground, ink)
+                .Set(EditorTokens.Caret, theme.Get(TerminalTheme.Cursor))
+                .Set(EditorTokens.Selection, theme.Get(TerminalTheme.Selection).WithAlpha(.65f))
+                .Set(EditorTokens.InactiveSelection, ink.WithAlpha(.16f))
+                .Set(EditorTokens.SelectedText, ink).Set(EditorTokens.CurrentLine, ink.WithAlpha(.06f))
+                .Set(EditorTokens.CurrentLineNumber, ink).Set(EditorTokens.LineNumber, ink.WithAlpha(.72f))
+                .Set(EditorTokens.Keyword, Accent(5)).Set(EditorTokens.Type, Accent(6))
+                .Set(EditorTokens.Function, Accent(4)).Set(EditorTokens.Property, Accent(4))
+                .Set(EditorTokens.Attribute, Accent(6)).Set(EditorTokens.Tag, Accent(5))
+                .Set(EditorTokens.String, Accent(2)).Set(EditorTokens.Number, Accent(3))
+                .Set(EditorTokens.Constant, Accent(5)).Set(EditorTokens.Escape, Accent(6))
+                .Set(EditorTokens.Operator, Accent(6)).Set(EditorTokens.Punctuation, ink)
+                .Set(EditorTokens.Comment, ink.WithAlpha(.72f)).Set(EditorTokens.Error, Accent(1))
+                .Set(EditorTokens.Warning, Accent(3)).Set(EditorTokens.Information, Accent(4))
+                .Set(EditorTokens.AddedLineBackground, Accent(2).WithAlpha(.14f))
+                .Set(EditorTokens.RemovedLineBackground, Accent(1).WithAlpha(.14f));
         });
     }
 }
 
 [JsonSerializable(typeof(Appearance))]
+[JsonSerializable(typeof(PageHistory))]
 internal partial class SettingsJson : JsonSerializerContext;

@@ -39,7 +39,7 @@ public sealed class ProfileTests : IDisposable
             Profile.ForTarget(new PipeTarget("docker_engine")),
             Profile.ForTarget(new DockerSshTarget("host", "user", 22)),
             Profile.ForTarget(new TlsTarget("https://host:2376/", path, path, path)),
-            Profile.ForTarget(new KubeconfigTarget(), path, "dev", "cluster", true, "ns")
+            Profile.ForTarget(new KubeconfigTarget(), path, "dev", "cluster", "ns")
         ];
         store.Save(data);
         var before = File.ReadAllBytes(FileName);

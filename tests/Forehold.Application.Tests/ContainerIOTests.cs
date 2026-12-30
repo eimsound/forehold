@@ -98,7 +98,7 @@ public class ContainerIOTests : IDisposable
         var profile = provider == null ? Profile.ForTarget(new SocketTarget(SocketKind.Docker), path) :
             Profile.ForTarget(new DiscoveredTarget(native ? EngineSource.PodmanConnection : EngineSource.DockerContext,
                 "vm", "unix://" + new Uri(path).AbsolutePath, provider.Value, EnginePrivilege.Unknown),
-                label: "production", production: true);
+                label: "vm");
         var read = provider == null ? await slot.SocketAsync(profile, kind, ct)
             : await slot.OpenEngineAsync(profile, new(profile), ct);
         Assert.True(read.CanOperate);

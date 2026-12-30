@@ -62,12 +62,35 @@ internal sealed partial class Shell
 
     Node Parameters(ResourceItem item, bool scale)
     {
-        bool ValidParameter() => int.TryParse(Parameter, out var n) &&
-            (scale ? n >= 0 : n is > 0 and <= 65535 && LocalPort != null);
+        var label = scale ? Words.Replicas : item.Type.Projection == Projection.Service ? Words.ServicePort : Words.RemotePort;
+        var hint = scale ? Local("Enter zero or more replicas", "请输入非负副本数") :
+            Local("Enter a port between 1 and 65535", "请输入 1 到 65535 之间的端口");
+        int? Number() => Parameter.All(char.IsAsciiDigit) && int.TryParse(Parameter, out var n) &&
+            (scale || n is > 0 and <= 65535) ? n : null;
+        bool ValidParameter() => Number() != null && (scale || LocalPort != null);
+        void Change(string value)
+        {
+            if (Parameter == value) return;
+            Parameter = value;
+            Plan = null;
+            Targets = [];
+            ConfirmZero = false;
+            DetailError = "";
+        }
+        int? Replicas() => Parameter != "" ? Number() :
+            item.Desired is >= 0 and <= int.MaxValue and var count ? (int)count : null;
+        Node Step(int delta) => ActionIcon(delta > 0 ? I.Add20Regular : I.Subtract20Regular,
+            delta > 0 ? Local("Add one replica", "增加一个副本") : Local("Remove one replica", "减少一个副本"),
+            () =>
+            {
+                if (Replicas() is { } count && (delta > 0 ? count < int.MaxValue : count > 0))
+                    Change((count + delta).ToString());
+            }).Enabled(() => delta > 0 ? Replicas() < int.MaxValue : Replicas() > 0)
+            .TestId(delta > 0 ? "replicas-more" : "replicas-less");
         async Task PreviewAction()
         {
-            if (!CanPreview(item) || !ValidParameter() || Browser is not { } owner) return;
-            var value = int.Parse(Parameter);
+            if (!CanPreview(item) || !ValidParameter() || Number() is not { } value || Browser is not { } owner) return;
+            var requested = (Parameter, LocalPort);
             ConfirmZero = false;
             Plan = null;
             Targets = [];
@@ -75,7 +98,7 @@ internal sealed partial class Shell
             {
                 await InspectObject(_ => owner.PreviewScaleAsync(item, value), r =>
                 {
-                    if (r.State == KState.Ok && Parameter == value.ToString()) Plan = r.Value;
+                    if (r.State == KState.Ok && Parameter == requested.Parameter) Plan = r.Value;
                 });
                 if (!Options.ConfirmChanges && Plan is { } plan && CanPreview(item))
                 {
@@ -85,7 +108,6 @@ internal sealed partial class Shell
             }
             else
             {
-                var requested = (Parameter, LocalPort);
                 await InspectObject(_ => owner.ResolveAsync(item, (uint)value), r =>
                 {
                     if (r.State != KState.Ok || requested != (Parameter, LocalPort)) return;
@@ -94,36 +116,36 @@ internal sealed partial class Shell
                 });
             }
         }
-        var fields = Row().AlignItems(Align.Center).Gap(8).Enabled(() => CanPreview(item));
-        if (!scale)
-            fields.Add(Text(item.Type.Projection == Projection.Service ? Words.ServicePort : Words.RemotePort).Width(82));
-        fields.Add(TextField(() => Parameter, v =>
-        {
-            if (Parameter == v) return;
-            Parameter = v;
-            Plan = null;
-            Targets = [];
-            ConfirmZero = false;
-        }).Placeholder(scale ? Words.Replicas : "").MaxLength(10).Grow().TestId("parameter"));
+        var fields = Row(Text(label).Width(82)).AlignItems(Align.Center).Gap(6).Enabled(() => CanPreview(item));
+        if (scale) fields.Add(Step(-1));
+        fields.Add(TextField(() => Parameter, Change).AccessibleName(label)
+            .Placeholder(scale ? item.Desired?.ToString() ?? "—" : "").MaxLength(10).Grow().TestId("parameter"));
+        if (scale) fields.Add(Step(1));
         fields.Add(Button(() => scale ? Options.ConfirmChanges ? Words.DryRun : Words.Scale : Words.ResolveTarget, PreviewAction)
-            .Enabled(ValidParameter).ToolTip(scale ? LocalText("Enter zero or more replicas", "请输入非负副本数") :
-                LocalText("Enter a port between 1 and 65535", "请输入 1 到 65535 之间的端口")).TestId("preview-action"));
+            .Enabled(ValidParameter).ToolTip(hint).TestId("preview-action"));
         return Column(fields,
-            Show(() => !Inspecting && !CanPreview(item), () => Text(Words.RequireUidAndVersion).Wrap().Color(Muted).FontSize(12)))
+            Show(() => Parameter.Length > 0 && Number() == null,
+                () => Text(hint).Wrap().Color(ThemeColors.Critical).FontSize(12).TestId("parameter-error")),
+            Show(() => !Inspecting && !Dispatching && !CanPreview(item),
+                () => Text(Words.RequireUidAndVersion).Wrap().Color(Muted).FontSize(12)))
             .Gap(6);
     }
 
     static string Identity(ObjectIdentity obj) => $"{obj.Kind} {obj.Namespace}/{obj.Name} · UID {obj.Uid}";
 
-    Node ScalePanel(ResourceItem item) => ScrollView(Column(Dynamic(() => ScaleStatus(item)), Parameters(item, true),
-        Dynamic(() => Plan is { } plan ? Column(HRule(), Title(Words.ConfirmScaling),
+    Node ScalePanel(ResourceItem item) => ScrollView(Column(Dynamic(() => ScaleStatus(item)),
+        Show(() => item.Desired != null, () => Row(
+            Caption($"{Words.Desired} {item.Desired}"), Caption($"{Words.Ready} {item.Ready?.ToString() ?? "—"}"),
+            Caption($"{Words.Available} {item.Available?.ToString() ?? "—"}")).Gap(16).TestId("replicas-current")),
+        Parameters(item, true),
+        Dynamic(() => Plan is { } plan ? PageEntrance(Column(HRule(), Title(Words.ConfirmScaling),
             Text($"{Words.Session} · {Browser?.Lease.Generation}").Wrap(), Text(Identity(plan.Target)).Wrap(), Text(Words.PlanRevision(plan.Revision)).Wrap(),
             Text(Words.ScalePreview(plan.Before, plan.Requested, plan.Server)).Wrap(),
             Caption(Words.ExpiresAt(plan.ExpiresAt.LocalDateTime.ToString("HH:mm:ss"))),
             Show(() => plan.Requested == 0, () => CheckBox(Words.ConfirmZero, () => ConfirmZero,
                 value => ConfirmZero = value).TestId("zero")),
             AccentButton(Words.ConfirmSubmission, () => Submit(plan)).TestId("submit")
-                .Enabled(() => CanPreview(item) && (plan.Requested != 0 || ConfirmZero))).Gap(12) : null))
+                .Enabled(() => CanPreview(item) && (plan.Requested != 0 || ConfirmZero))).Gap(12)) : null))
         .Gap(12).Padding(14)).Grow();
 
     async Task Submit(ScaleReview plan)
@@ -161,11 +183,14 @@ internal sealed partial class Shell
 #if FOREHOLD_WEB
         Text(ServerLoopback).Wrap().Color(Muted),
 #endif
+        Show(() => Targets.Count != 0, () => Text(() => $"{Words.Target} · {Words.ItemCount(Targets.Count)}")
+            .FontSize(12).Color(Muted).TestId("forward-target-count")),
         List(() => Targets, t => t, t => Column(HRule(), Text($"{Identity(t.Source)} · {Words.Port} {t.Port}").Wrap(),
             Text($"→ {Identity(t.Pod)} · {Words.RemotePort} {t.Remote}").Wrap(),
             Text(t.Evidence == null ? Words.NoAdditionalEvidence : Words.ForwardEvidence(Identity(t.Evidence))).Wrap().Color(Muted),
             AccentButton(Words.ConfirmForwarding, () => Start(item, t)).Enabled(() => CanPreview(item)).TestId("start-forward"))
-            .Padding(4, 8).Gap(7)).Grow()).Padding(14).Gap(10).Grow();
+            .Padding(4, 8).Gap(7).Enter(static s => s.Opacity(0), FluentMotion.ControlFast)).Grow())
+        .Padding(14).Gap(10).Grow();
 
     async Task Start(ResourceItem item, ForwardTarget target)
     {

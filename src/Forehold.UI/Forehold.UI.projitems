@@ -11,9 +11,9 @@
     <FujuStrings Include="$(MSBuildThisFileDirectory)Strings/*.json" ClassName="Forehold.Desktop.Messages" DefaultLanguage="en" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)../Forehold.Application/Forehold.Application.csproj" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)../Forehold.Client/Forehold.Client.csproj" />
-    <PackageReference Include="Fuju.Editor" Version="0.1.0-preview.34" />
-    <PackageReference Include="Fuju.Terminal" Version="0.1.0-preview.36" />
+    <PackageReference Include="Fuju.Editor" Version="0.1.0-preview.38" />
+    <PackageReference Include="Fuju.Terminal" Version="0.1.0-preview.38" />
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
-    <PackageReference Include="Fuju.Icons.Fluent" Version="0.1.0-preview.36" />
+    <PackageReference Include="Fuju.Icons.Fluent" Version="0.1.0-preview.38" />
   </ItemGroup>
 </Project>

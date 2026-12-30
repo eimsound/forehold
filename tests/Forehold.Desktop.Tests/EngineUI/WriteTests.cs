@@ -18,7 +18,7 @@ public sealed partial class EngineUiTests
 
     static void Connect(UITest ui, Shell shell)
     {
-        ui.Click("connect");
+        ViewContainers(ui, shell);
         ui.RunUntil(() => shell.Page.Length == 1);
         ui.RunUntilIdle();
         Assert.True(shell.Engine!.Lease.ReadOnly);
@@ -79,15 +79,14 @@ public sealed partial class EngineUiTests
         WaitFor(ui, "log-live");
 
         ui.Click($"profile-{vm.Id}");
-        WaitFor(ui, "remote-authorize");
+        ViewContainers(ui, shell);
         Assert.True(first.Lease.Lifetime.IsCancellationRequested);
         Assert.Empty(shell.LogTabs);
-        Assert.Null(shell.Engine);
+        Assert.NotSame(first, shell.Engine);
         ui.Expect("write-Stop").IsAbsent();
         ui.Expect("open-terminal").IsAbsent();
         ui.Expect("log-live").IsAbsent();
-        var list = Assert.Single(server.Requests, r => r.Contains("/containers/json?"));
-        ui.Click("remote-authorize");
+        var list = server.Requests.First(r => r.Contains("/containers/json?"));
         ui.RunUntil(() => shell.Page.Length == 1);
         Assert.Equal(first.Kind, shell.Engine!.Kind);
         Assert.Equal(first.Lease.Endpoint, shell.Engine.Lease.Endpoint);
@@ -117,7 +116,7 @@ public sealed partial class EngineUiTests
         if (!native)
         {
             Dismiss(ui);
-            ui.Click("nav-Images");
+            ChooseSection(ui, Section.Images);
             ui.RunUntil(() => shell.Page.FirstOrDefault()?.Id == SocketFixture.ImageId);
             ui.RunUntilIdle();
             ui.Click(ui.FindByText("public/api:v1"));
@@ -138,7 +137,7 @@ public sealed partial class EngineUiTests
         Files.Change(null, Profile.ForTarget(new DiscoveredTarget(EngineSource.DockerContext, "test-vm",
             "unix://" + path, EngineProvider.DockerDesktop, EnginePrivilege.Unknown)));
         using var ui = Mount(out var shell);
-        ui.Click("remote-authorize");
+        ViewContainers(ui, shell);
         ui.RunUntil(() => shell.Page.Length == 1);
         ui.RunUntilIdle();
         ui.Click(ui.FindByText("api-gateway"));
@@ -178,7 +177,6 @@ public sealed partial class EngineUiTests
         using var server = Seed(native);
         server.State = initial;
         using var ui = Mount(out var shell);
-        Assert.Empty(server.Requests);
         Connect(ui, shell);
         var lease = shell.Engine!.Lease;
         Assert.Equal(native ? 2 : 3, server.Requests.Count);
@@ -270,7 +268,7 @@ public sealed partial class EngineUiTests
                 case "unknown": server.WriteError = 500; break;
                 case "dismiss":
                     Dismiss(ui);
-                    ui.Click("workspace-close-1");
+                    RetireOnlyWorkspace(ui);
                     Assert.Empty(server.Writes);
                     return;
                 case "close":
@@ -304,9 +302,14 @@ public sealed partial class EngineUiTests
         ui.Click("write-Stop");
         WaitFor(ui, "write-confirm");
         var previous = ui.FindByTestId("write-confirm");
+        ui.Hover("write-confirm");
+        ui.RunAnimations();
+        ui.Expect("write-confirm").IsVisible().IsEnabled();
+        ui.Expect("write-close").IsVisible();
+        Capture(ui, "write-hover");
         ui.Press(Key.Escape);
         ui.Click("write-Restart");
-        Assert.True(previous.IsMounted);
+        Assert.False(previous.IsMounted);
         ui.RunAnimations();
         Assert.NotEmpty(ui.FindAllContainingText(Expected("Docker · Restart", "Docker · 重启")));
         WaitFor(ui, "write-confirm");
@@ -327,7 +330,8 @@ public sealed partial class EngineUiTests
         ui.Click("write-Stop");
         WaitFor(ui, "write-confirm");
         ui.Click("write-confirm");
-        WaitFor(ui, "write-cancel");
+        // The indeterminate ring keeps animating until the server responds.
+        ui.RunUntil(() => ui.FindAll(n => n.TestIdentifier == "write-cancel").Count != 0);
         ui.RunUntil(() => server.State == "exited");
         if (changedIdentity) server.Engine = "replacement";
         ui.Press(Key.Escape);
@@ -354,7 +358,7 @@ public sealed partial class EngineUiTests
     static void PreviewImageAction(UITest ui, Shell shell, bool pull)
     {
         Connect(ui, shell);
-        ui.Click("nav-Images");
+        ChooseSection(ui, Section.Images);
         ui.RunUntil(() => shell.Page.FirstOrDefault()?.Id == SocketFixture.ImageId);
         ui.RunUntilIdle();
         if (!pull) ui.Click(ui.FindByText("public/api:v1"));
@@ -429,7 +433,8 @@ public sealed partial class EngineUiTests
         ui.Click("write-Stop");
         WaitFor(ui, "write-confirm");
         ui.Click("write-confirm");
-        WaitFor(ui, "write-cancel");
+        // The indeterminate ring keeps animating until the server responds.
+        ui.RunUntil(() => ui.FindAll(n => n.TestIdentifier == "write-cancel").Count != 0);
         ui.RunUntil(() => server.State == "exited");
         if (switchProfile)
         {
@@ -453,5 +458,21 @@ public sealed partial class EngineUiTests
             WaitFor(ui, "write-result");
             Assert.Equal("exited", Assert.Single(shell.Page).Container!.State);
         }
+    }
+
+    [Fact]
+    public void InlineStopReviewsExactRowBeforeAnyWrite()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var server = Seed();
+        using var ui = Mount(out var shell);
+        ViewContainers(ui, shell);
+        Assert.Null(shell.Selected);
+        ui.Click("inline-Stop");
+        WaitFor(ui, "write-confirm");
+        Assert.Equal(SocketFixture.Id, shell.Selected?.Id);
+        Assert.Empty(server.Writes);
+        Dismiss(ui);
+        Assert.Empty(server.Writes);
     }
 }

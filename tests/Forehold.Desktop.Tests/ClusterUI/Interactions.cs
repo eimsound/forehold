@@ -34,7 +34,7 @@ public sealed partial class Interactions : IDisposable
 #endif
         });
         var mounted = shell = ui.Find<Shell>();
-        Wait(ui, () => mounted.Ready);
+        Wait(ui, () => mounted.Ready && !mounted.Connecting && mounted.OverviewBusy == null);
         return ui;
     }
 
@@ -91,7 +91,6 @@ public sealed partial class Interactions : IDisposable
         ui.Click("save");
         Wait(ui, () => !s.Saving);
         Assert.Equal("Lab", Files.Load()[1].Label);
-        ui.Click("connect");
         Wait(ui, () => !s.Connecting && !s.Loading && !s.Filtering);
         Assert.Empty(s.Error);
         Assert.True(s.Browser!.Direct);
@@ -101,7 +100,7 @@ public sealed partial class Interactions : IDisposable
         ui.Click("manage");
         ui.Click("remove");
         ui.Click("confirm-remove");
-        Wait(ui, () => !s.Saving);
+        Wait(ui, () => !s.Saving && !s.Connecting && s.OverviewBusy == null);
         Assert.Equal(144, Files.Load().Length);
         Assert.Contains(legacy, Files.Load());
     }
@@ -116,7 +115,6 @@ public sealed partial class Interactions : IDisposable
         Files.Change(null, first);
         Files.Change(null, second);
         using var ui = Mount(out var s);
-        ui.Click("connect");
         Wait(ui, () => !s.Connecting && !s.Loading && !s.Filtering);
         Assert.Empty(s.Error);
         var browser = Assert.IsType<ClusterBrowser>(s.Browser);
@@ -128,7 +126,10 @@ public sealed partial class Interactions : IDisposable
         Assert.True(browser.Direct);
         Assert.False(browser.Lease.Lifetime.IsCancellationRequested);
         Assert.Equal(default, browser.Grants);
-        Assert.Equal(ResourceType.Pods, s.View!.Type);
+        Assert.Null(s.View);
+        Assert.Equal(1, s.Readings[ResourceType.Pods].Summary!.Total);
+        ui.Click("nav-Pod");
+        Wait(ui, () => !s.Loading && !s.Filtering);
         Assert.Single(api.Requests, r => r.Contains("/pods?limit="));
         Assert.Equal("web-0", Assert.Single(s.KPage).Name);
         ui.Click("dock");
@@ -137,14 +138,18 @@ public sealed partial class Interactions : IDisposable
         ui.Click($"profile-{second.Id}");
         var next = s.LiveWorkspaces.Single(x => x.IsActiveWorkspace);
         Assert.Equal(second, next.Target);
-        Assert.Null(next.Browser);
-        Assert.Null(next.Review);
-        Assert.Empty(next.Activities);
+        Wait(ui, () => next.Browser != null && next.OverviewBusy == null);
+        Assert.Null(next.View);
+        Assert.NotSame(browser, next.Browser);
+        Assert.Equal(1, next.Readings[ResourceType.Pods].Summary!.Total);
         Assert.False(browser.Lease.Lifetime.IsCancellationRequested);
         ui.Click(ui.Within(next).FindByTestId($"profile-{first.Id}"));
         Assert.True(s.IsActiveWorkspace);
         Assert.Same(browser, s.Browser);
-        ui.Click("workspace-close-1");
+        Assert.Equal(ResourceType.Pods, s.View!.Type);
+        ui.Click(ui.Within(s).FindByTestId($"profile-{first.Id}"));
+        Assert.Null(s.View);
+        CloseTab(ui, ui.Within(s).FindByTestId("workspace-1"));
         Wait(ui, () => !s.IsMounted);
         Assert.True(browser.Lease.Lifetime.IsCancellationRequested);
         Assert.Null(s.Browser);
@@ -152,27 +157,62 @@ public sealed partial class Interactions : IDisposable
     }
 
     [Fact]
-    public void MissingNamespaceWaitsForExplicitSelectionBeforeTheFirstList()
+    public void RestoreClusterResourceAndScopeWithoutLoadingNamespaces()
+    {
+        using var api = new PodStreamFixture(Path.Combine(dir.FullName, "config"));
+        Files.Change(null, api.Profile);
+        using (var ui = Mount(out var shell))
+        {
+            ui.Click("nav-Pod");
+            Idle(ui, shell);
+            Wait(ui, () => api.Watching == 1);
+            ui.Click("namespace");
+            Wait(ui, () => !shell.NamespaceBusy);
+            ui.Fill("namespace-input", "other");
+            ui.Press(Fuju.Key.Enter);
+            Idle(ui, shell);
+            Wait(ui, () => api.Requests.Any(r => r.StartsWith("/api/v1/namespaces/other/pods?watch=true")));
+            Assert.Equal("other", shell.ScopeName);
+            Assert.True(ui.Await(shell.CloseAsync()));
+        }
+        api.Requests.Clear();
+        using (var ui = Mount(out var shell))
+        {
+            Idle(ui, shell);
+            Assert.Equal(ResourceType.Pods, shell.View!.Type);
+            Assert.Equal("other", shell.View.Namespace);
+            Wait(ui, () => api.Requests.Any(r => r.StartsWith("/api/v1/namespaces/other/pods?watch=true")));
+            Assert.Single(api.Requests, r => r.StartsWith("/api/v1/namespaces/other/pods?limit="));
+            Assert.DoesNotContain(api.Requests, r => r.Contains("/namespaces?") || r.Contains("/deployments?"));
+            Assert.True(ui.Await(shell.CloseAsync()));
+        }
+    }
+
+    [Fact]
+    public void MissingNamespaceWaitsForExplicitSelectionBeforeListingPods()
     {
         using var api = new PodStreamFixture(Path.Combine(dir.FullName, "config"));
         var path = api.Profile.LocalPath;
         File.WriteAllText(path, File.ReadAllText(path).Replace(", namespace: demo", ""));
         Files.Change(null, api.Profile);
         using var ui = Mount(out var s);
-        ui.Click("connect");
         Wait(ui, () => !s.Connecting);
+        Assert.False(s.Picking);
+        Assert.Null(s.View);
+        ui.Click("nav-Pod");
         Assert.True(s.Picking);
         Assert.Equal(ResourceType.Pods, s.PendingType);
         Assert.Null(s.View);
         ui.Type("namespace-input", "demo");
         ui.RunUntilIdle();
-        Assert.Empty(api.Requests);
+        Wait(ui, () => !s.NamespaceBusy);
+        Assert.All(api.Requests, r => Assert.Contains("/namespaces?", r));
         ui.Click("use-ns");
         Wait(ui, () => api.Watching == 1 && !s.Filtering);
         Assert.Equal("web-0", Assert.Single(s.KPage).Name);
         Assert.Single(api.Requests, r => r.StartsWith("/api/v1/namespaces/demo/pods?limit="));
         Assert.Single(api.Requests, r => r.Contains("/pods?watch=true"));
-        Assert.DoesNotContain(api.Requests, r => r.Contains("/namespaces?"));
+        Assert.Single(api.Requests, r => r.Contains("/namespaces?"));
         Assert.True(ui.Await(s.CloseAsync()));
     }
 
@@ -204,10 +244,11 @@ public sealed partial class Interactions : IDisposable
             Environment.GetEnvironmentVariable("FOREHOLD_LIMITED_CONTEXT")!);
         Files.Change(null, profile);
         using var ui = Mount(out var s);
-        ui.Click("connect");
         Wait(ui, () => !s.Connecting && !s.Loading && !s.Filtering);
         Assert.Empty(s.Error);
         Assert.Equal(default, s.Browser!.Grants);
+        ui.Click("nav-Pod");
+        Wait(ui, () => !s.Loading && !s.Filtering);
         Assert.Equal(ResourceType.Pods, s.View!.Type);
         Assert.Single(s.KPage);
         ui.Click("nav-overview");
@@ -216,7 +257,6 @@ public sealed partial class Interactions : IDisposable
         ui.Click("nav-Pod");
         Wait(ui, () => !s.Loading && !s.Filtering);
         ui.Click("namespace");
-        ui.Click("read-ns");
         Wait(ui, () => !s.NamespaceBusy);
         Assert.Equal(KState.Denied, s.NamespaceResult!.State);
         Shot(ui, "namespace");
@@ -258,7 +298,7 @@ public sealed partial class Interactions : IDisposable
         Assert.Equal("sample", s.CurrentItem!.Name);
         Assert.False(s.Snapshot!.IsCurrent);
         var lease = s.Browser.Lease;
-        ui.Click("workspace-close-1");
+        RetireOnlyWorkspace(ui);
         Assert.True(lease.Lifetime.IsCancellationRequested);
         Assert.Null(s.View);
     }

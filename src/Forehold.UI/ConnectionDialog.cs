@@ -1,5 +1,6 @@
 using Fuju.Accessibility;
 using Fuju.Imaging;
+using Fuju.Styling;
 
 namespace Forehold.Desktop;
 
@@ -42,11 +43,12 @@ internal sealed partial class Shell
         catch { connectionDialog = null; throw; }
     }
 
-    void EndConnection()
+    void EndConnection(bool animate = false)
     {
         if (connectionDialog is not { } dialog) return;
         connectionDialog = null;
-        WindowHost?.RemoveOverlay(dialog);
+        if (animate) dialog.CloseOverlay();
+        else WindowHost?.RemoveOverlay(dialog);
         SourcePage = null;
         Picture = null;
         ResetImport("");
@@ -57,7 +59,7 @@ internal sealed partial class Shell
 
     void CancelConnection()
     {
-        if (!Saving) EndConnection();
+        if (!Saving) EndConnection(animate: true);
     }
 
     void PickConnection()
@@ -65,13 +67,13 @@ internal sealed partial class Shell
         if (!IsActiveWorkspace || Saving) return;
         ResetImport("");
         editing = null;
-        Production = Removing = false;
+        Removing = false;
         SourcePage = null;
         DraftName = "";
         ShowConnection(new(ConnectionStep.Picker, Words.AddConnection, ConnectionPicker, 932, 636));
     }
 
-    sealed partial class ConnectionDialog(Shell shell, ConnectionPage initial) : Component
+    sealed partial class ConnectionDialog(Shell shell, ConnectionPage initial) : ModalDialog
     {
         [State] internal partial ConnectionPage Page { get; set; } = initial;
 
@@ -96,21 +98,20 @@ internal sealed partial class Shell
                     Text(() => page.Heading).FontSize(20).FontWeight(600).MaxLines(1).Grow().TestId("connection-title"),
                     close)
                     .Height(62).Gap(9).Padding(start: back ? 14 : 24, end: 18).AlignItems(Align.Center),
-                page.Body().Grow())
+                PageEntrance(page.Body().Grow()))
                 .Width(() => Math.Min(page.Width, window.Size.Width - 32))
                 .Height(() => Math.Min(page.Height, window.Size.Height - 32))
                 .Background(Paper).CornerRadius(12).Border(1, Line)
                 .Enabled(() => !shell.Saving).TestId("connection-surface");
         }
 
-        protected override Node Build() => Column(Dynamic(() =>
+        protected override Node Build() => DialogSurface(Dynamic(() =>
             {
                 var page = Page;
                 return Reactive.Untracked(() => Content(page));
             }))
-            .Justify(Justify.Center).AlignItems(Align.Center).Background(Color.Hex(0x000000).WithAlpha(.36f))
             .Provide(UiLocale.Key, UiText.Locale).Font(() => shell.Options.Interface).FontSize(13)
-            .FocusScope(contain: true).AccessibleName(() => Page.Heading)
+            .AccessibleName(() => Page.Heading)
             .Semantics(s => s.Role(SemanticRole.Dialog).Modal()).TestId("connection-dialog")
             .Shortcut(new(Key.Escape), shell.CancelConnection);
     }
@@ -121,7 +122,6 @@ internal sealed partial class Shell
     static readonly ColorToken TileFill = ColorToken.Define(Color.Hex(0xf7f7f7), Color.Hex(0xf2f3f5));
     static readonly ColorToken TileGlyph = ColorToken.Define(Color.Hex(0x585858), Color.Hex(0x454545));
     static readonly ColorToken TileBorder = ColorToken.Define(Color.Hex(0xdedede), Color.Hex(0x474747));
-    static readonly ColorToken TileHover = ColorToken.Define(Color.Hex(0xeeeeee), Color.Hex(0x383838));
 
     static Node ProviderTile(ConnectionType type, bool small, bool narrow = false)
     {
@@ -138,12 +138,8 @@ internal sealed partial class Shell
         var label = type.ReadOnly ? $"{type.Label} · {Words.ReadOnly}" : type.Label;
         var tile = type.ReadOnly ? Stack(content, Absolute(Text(Words.ReadOnly).FontSize(10).Color(Muted).End(6).Top(3)
             .TestId("crio-read-only")).AlignSelf(Align.Stretch, Align.Stretch)) : Stack(content);
-        return tile
-            .Grow().Height(small ? 102 : 132).CornerRadius(8).Background(Paper).Border(1, TileBorder)
-            .Clickable(type.Select).Role(SemanticRole.Button).AccessibleName(label).TestId(type.Id)
-            .Hover(s => s.Background(TileHover).Border(1, ThemeColors.Foreground))
-            .Pressed(s => s.Background(Tint).Border(1, Blue))
-            .FocusVisible(s => s.FocusVisual());
+        return Button(Slot(() => tile.AlignSelf(Align.Stretch, Align.Stretch), label), type.Select)
+            .Grow().Height(small ? 102 : 132).Padding(0).CornerRadius(8).TestId(type.Id);
     }
 
     Node ConnectionPicker()
@@ -165,19 +161,19 @@ internal sealed partial class Shell
                         Caption(product.Apis).TestId(id + "-apis")).Gap(small ? 1 : 3).Grow(),
                     Glyph(I.ChevronRight20Regular, 15).Foreground(Muted))
                     .AlignItems(Align.Center).Gap(12).Padding(14, 0).Grow().CornerRadius(6);
-                return Hit(row, () => SelectSource(new(EntryMode.Bridge, product.Provider, product.Default)))
-                    .Role(SemanticRole.Button).AccessibleName($"{name} · {product.Apis}").TestId(id);
+                return SubtleButton(Slot(() => row.AlignSelf(Align.Stretch, Align.Center), $"{name} · {product.Apis}"),
+                        () => SelectSource(new(EntryMode.Bridge, product.Provider, product.Default)))
+                    .Grow().Padding(0).TestId(id);
             }
 
             Node Presets(IEnumerable<ProductPreset> products) => Column(products.SelectMany(product =>
                 new[] { HRule(), Preset(product) }).Skip(1).ToArray()).Grow().Border(1, TileBorder).CornerRadius(8);
 
-            Node Transport(ConnectionType type) => Hit(Row(
+            Node Transport(ConnectionType type) => Button(Slot(() => Row(
                     Glyph(type.Icon!, 19).Foreground(Muted).TestId(type.Id + "-icon"),
                     Text(type.Label).FontWeight(500).TestId(type.Id + "-label"))
-                .Gap(9).AlignItems(Align.Center).Justify(Justify.Center).Height(small ? 42 : 52)
-                .Grow().Border(1, TileBorder).CornerRadius(8), type.Select)
-                .Role(SemanticRole.Button).AccessibleName(type.Label).TestId(type.Id);
+                .Gap(9).AlignItems(Align.Center), type.Label), type.Select)
+                .Height(small ? 42 : 52).Grow().CornerRadius(8).TestId(type.Id);
 
             return Column(
                 Row(Title(ConnectionText("Engines & clusters", "引擎与集群"))).Height(30).AlignItems(Align.Center),

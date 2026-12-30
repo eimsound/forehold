@@ -48,9 +48,7 @@ internal sealed partial class Shell
         }
 
         static Node Field(string label, string? text) => Column(Caption(label),
-            Text(Display(text)).Wrap().SelectionArea()).Gap(3);
-
-
+            Text(Display(text)).Wrap(TextWrapping.WrapAnywhere).SelectionArea()).Gap(3);
 
         Node Status() => Result is { State: ReadState.Available, Value: { } detail }
             ? Column(Field(Words.Status, NativeState(detail.State)),
@@ -85,8 +83,10 @@ internal sealed partial class Shell
             Instance c => Column(Field(Words.Name, c.Name), Field(Words.ContainerID, c.Id),
                 Field(Words.Status, NativeState(c.State)), Field(Words.Image, c.ImageRef),
                 Field(LocalText("Pod sandbox ID", "Pod 沙箱 ID"), c.SandboxId),
-                Button(() => Busy ? Words.Loading : Words.CheckStatus, () => Inspect(c))
-                    .Enabled(() => !Busy && CanInspect(c)).TestId("native-status"),
+                Row(Button(Words.CheckStatus, () => Inspect(c))
+                        .Enabled(() => !Busy && CanInspect(c)).TestId("native-status"),
+                    Show(() => Busy, () => ProgressRing().Width(16).Height(16).AccessibleName(Words.Loading)))
+                    .AlignItems(Align.Center).Gap(8),
                 Dynamic(Status)),
             NodeImage i => Column(Field(Words.ImageID, i.Id), Field(Words.Size, Inventory.Size(i.Bytes)),
                 Related(i.Tags.Length + i.Digests.Length, n => n < i.Tags.Length ?
@@ -120,9 +120,10 @@ internal sealed partial class Shell
             _ => Column()
         };
 
-        protected override Node Build() => Column(Row(Title(Words.Details).Grow(),
+        protected override Node Build() => Column(Row(
+                Column(Caption(Words.Details), Title(Display(row.Name)).ToolTip(Display(row.Name))).Grow(),
                 ActionIcon(I.Dismiss20Regular, Words.CloseDetails, close).TestId("native-close-detail"))
-                .AlignItems(Align.Center).Padding(12, 6),
+                .Height(52).AlignItems(Align.Center).Gap(8).Padding(16, 0),
             HRule(), ScrollView(Body().Gap(12).Padding(14)).Grow()).Background(Side).Grow();
     }
 }

@@ -11,7 +11,6 @@
   "NoProfiles": "No connections are saved on this server.",
   "CatalogHint": "Choose a connection on the Forehold server.",
   "InstallHint": "Docker and Podman connections use the network and files available to the Forehold server.",
-  "Trust": "Check the engine and endpoint on the server before connecting.",
   "Engines": "Engines",
   "RemoveHint": "Remove this saved connection from the server? Its resources will stay unchanged.",
   "ServerAccess": "Write permissions"

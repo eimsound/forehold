@@ -11,8 +11,8 @@ internal sealed partial class Shell
     static string Publication(string? address, long host, long target, string protocol, long count = 1)
     {
         string Range(long start) => start <= 0 ? Words.Unknown : count <= 1 ? $"{start}" : $"{start}–{start + count - 1}";
-        var ip = address?.Contains(':') == true ? $"[{address}]" : Known(address);
-        return $"{ip}:{Range(host)} → {Range(target)}/{Known(protocol)}";
+        var ip = string.IsNullOrWhiteSpace(address) ? "" : address.Contains(':') ? $"[{address}]:" : $"{address}:";
+        return $"{ip}{Range(host)} → {Range(target)}/{Known(protocol)}";
     }
 
     static string Publication(Binding port) =>
@@ -24,11 +24,12 @@ internal sealed partial class Shell
 
     Node ContainerSummary(ResourceRow row, EngineRow item)
     {
+        var reference = string.IsNullOrWhiteSpace(item.Image) ? item.ImageId : item.Image;
         List<FactLine> facts = [
             new(Words.Name, row.Cells[0]),
             new(Words.Status, EngineState(Known(item.State))),
             new(Words.RuntimeStatus, Known(item.Status)),
-            new(Words.Image, Known(item.Image))
+            new(Words.Image, Known(reference))
         ];
         if (item.Ports.IsEmpty) facts.Add(new(Words.PublishedPorts, Insight("None listed", "未列出")));
         else
@@ -37,15 +38,12 @@ internal sealed partial class Shell
             foreach (var port in item.Ports) facts.Add(new(Words.PublishedAt, Publication(port)));
         }
         foreach (var port in item.ExposedPorts) facts.Add(new(ExposedLabel, Inventory.Exposure(port)));
-        facts.AddRange([
-            new(Insight("Ownership", "归属"), item.Project == null && item.Service == null
-                ? Words.Unknown : Words.ComposeLabelsHint),
-            new(Words.Project, Known(item.Project)),
-            new(Words.Service, Known(item.Service)),
-            new(Insight("Engine endpoint", "引擎地址"), Known(Engine?.Lease.Endpoint))
-        ]);
+        facts.Add(new(Insight("Ownership", "归属"), item.Project == null && item.Service == null
+            ? Management(item) : Words.ComposeLabelsHint));
         if (item.Project != null || item.Service != null)
         {
+            facts.Add(new("Compose", Known(item.Project)));
+            facts.Add(new(Words.Service, Known(item.Service)));
             facts.Add(new(Insight("Replica number", "副本序号"), item.Ordinal?.ToString() ?? Words.Unknown));
             facts.Add(new(OneOffLabel, item.OneOff is bool once ? once ? Words.Yes : Words.No : Words.Unknown));
         }
@@ -56,21 +54,27 @@ internal sealed partial class Shell
             facts.Add(new(Insight("Infrastructure", "基础容器"),
                 item.Infrastructure is bool infra ? infra ? Words.Yes : Words.No : Words.Unknown));
         }
+        facts.Add(new(Insight("Engine endpoint", "引擎地址"), Known(Engine?.Lease.Endpoint)));
         facts.Add(new("ID", row.Id));
         Node Field(FactLine fact)
         {
-            if (fact.Label == Words.Project && item.Project != null)
-                return SubtleButton($"{Words.Project} · {item.Project}", () =>
-                {
-                    Navigate(Section.Projects);
-                    Query = item.Project;
-                }).TestId("owner-project");
+            if (fact.Label == Words.Name && item.Names.Length > 0) return ResourceFact(fact, "copy-resource-name");
+            if (fact.Label == Words.Image && !string.IsNullOrWhiteSpace(reference))
+            {
+                var query = Inventory.ImageKey(item.ImageId);
+                return ResourceFact(fact, "copy-image-tag", ("owner-image",
+                    () => FilterResources(row, Section.Images, string.IsNullOrEmpty(query) ? reference : query)));
+            }
+            if (fact.Label == Words.PublishedAt) return ResourceFact(fact, "copy-published-port");
+            if (fact.Label == "Compose" && item.Project != null)
+                return ResourceFact(fact, "copy-project", ("owner-project",
+                    () => FilterResources(row, Section.Projects, item.Project)));
             if (fact.Label == Words.Service && item.Service != null)
-                return SubtleButton($"{Words.Service} · {item.Service}", () =>
-                {
-                    Query = item.Service;
-                    _ = Project();
-                }).TestId("owner-service");
+                return ResourceFact(fact, "copy-service", ("owner-service",
+                    () => FilterResources(row, Section.Containers, item.Service)));
+            if (fact.Label == "Pod ID" && item.PodId != null && Engine?.Kind == EngineKind.Podman)
+                return ResourceFact(fact, "copy-pod-id", ("owner-pod",
+                    () => FilterResources(row, Section.Pods, item.PodId)));
             return Fact(fact);
         }
         return List(() => facts.Select((fact, i) => (fact, i)), item => item.i, item => Field(item.fact))
@@ -78,15 +82,19 @@ internal sealed partial class Shell
     }
 
     Node Dashboard() => Column(
-        Row(Glyph(I.Home20Regular), Title(Words.Overview), Spacer(),
+        Row(Text(Words.Overview).FontSize(20).FontWeight(600), Spacer(),
+            Show(() => Data != null, () =>
+                Caption(Words.SnapshotAt(Data!.At.ToString("HH:mm:ss")))
+                    .ToolTip($"{Words.SnapshotTime} · {Data.At:yyyy-MM-dd HH:mm:ss}")),
             ActionIcon(I.ArrowSync20Regular, Words.RefreshOverview, () => _ = Refresh())
                 .Enabled(() => !Loading).TestId("refresh-overview"))
-            .Height(44).AlignItems(Align.Center).Gap(8).Padding(12, 0), HRule(),
+            .Height(52).AlignItems(Align.Center).Gap(8).Padding(16, 0), HRule(),
         Dynamic(() =>
         {
-            if (Error != "") return Center(Text(Error).Wrap().Color(ThemeColors.Critical));
+            if (Error != "") return Center(Glyph(I.Warning20Regular, 32).Foreground(ThemeColors.Caution),
+                Title(Words.FailedToLoadList), Text(Error).Wrap().LiveRegion(), Button(Words.Retry, () => Refresh()));
             if (Data?.Totals is not { } totals || Engine is not { } engine)
-                return Center(Caption(Words.LoadingContainers));
+                return Center(ProgressRing(), Caption(Words.LoadingContainers).LiveRegion());
             return new EngineOverview(this, engine, Data, totals).Grow();
         })).Grow();
 
@@ -96,6 +104,38 @@ internal sealed partial class Shell
     {
         [State] internal partial Breakdown Filter { get; set; } = totals.Issues > 0 ? Breakdown.Attention : Breakdown.All;
         [State] internal partial int Start { get; set; }
+        [State] private partial string Search { get; set; } = "";
+        [State] private partial ResourceRow[] MatchesQuery { get; set; } = data.Rows;
+        [State] private partial bool Busy { get; set; }
+        CancellationTokenSource? search;
+
+        async Task Find(string query)
+        {
+            Search = query;
+            Cancel(ref search);
+            Start = 0;
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                Busy = false;
+                MatchesQuery = data.Rows;
+                return;
+            }
+            using var request = search = CancellationTokenSource.CreateLinkedTokenSource(Unmounted);
+            var token = request.Token;
+            Busy = true;
+            try
+            {
+                await Task.Delay(140, token);
+                var result = await Task.Run(() => data.Filter(query, TableViewSort.None,
+                    Section.Containers, InventoryFilter.All, token), token);
+                if (search == request) MatchesQuery = result.Rows;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            finally
+            {
+                if (search == request) { Busy = false; search = null; }
+            }
+        }
 
         static bool Matches(EngineRow item, Breakdown filter) => filter switch
         {
@@ -106,20 +146,23 @@ internal sealed partial class Shell
             _ => true
         };
 
-        void Open(ResourceRow row)
+        async Task Open(ResourceRow row, DetailTab tab = DetailTab.Summary)
         {
-            if (!IsMounted || owner.Engine != engine || owner.Data != data || engine.Lease.Lifetime.IsCancellationRequested) return;
+            if (!IsMounted || Busy || owner.Engine != engine || owner.Data != data || engine.Lease.Lifetime.IsCancellationRequested) return;
             owner.Navigate(Section.Containers);
             if (owner.Area != Section.Containers) return;
             owner.Query = row.Id;
-            _ = owner.Project(member: row);
+            await owner.Project(member: row);
+            if (tab != DetailTab.Summary && owner.Engine == engine && owner.Selected == row && owner.Tab == DetailTab.Summary)
+                await owner.Inspect(tab);
         }
 
-        Node Stat(Breakdown filter, string label, int count, ColorToken color) =>
-            Hit(Column(Caption(label), Text(count.ToString()).Color(color).FontSize(23).FontWeight(600))
-                .Gap(3).Padding(10, 7).CornerRadius(6).Background(() => Filter == filter ? Tint : Side)
-                .Border(1, Line), () => { Start = 0; Filter = filter; })
-                .AccessibleName($"{label} · {count}").TestId($"overview-{filter}").Grow();
+        SegmentedItem Stat(Breakdown filter, string label, int count, ColorToken color) =>
+            SegmentedItem(Slot(() => Column(
+                    Text(count.ToString("N0")).Color(color).FontSize(21).FontWeight(600).MaxLines(1),
+                    Text(label).FontSize(12).Color(() => Filter == filter ? Blue : Muted).MaxLines(1))
+                .AlignItems(Align.Center).AlignSelf(Align.Center).Gap(2), $"{label} · {count}"))
+                .ItemContainer(item => item.ToolTip(label).TestId($"overview-{filter}"));
 
         Node Entry(ResourceRow row)
         {
@@ -127,44 +170,51 @@ internal sealed partial class Shell
             var state = Inventory.Unhealthy(item) ? Words.Unhealthy : EngineState(Known(item.State));
             var color = Matches(item, Breakdown.Attention) ? ThemeColors.Critical :
                 item.State == "running" ? ThemeColors.Success : Muted;
-            var group = item.Project == null && item.Service == null
-                ? Management(item) : $"{Words.Project} · {Known(item.Project)} / {Known(item.Service)}";
+            var group = item.Project == null ? Management(item) :
+                item.Service == null ? item.Project : $"{item.Project} / {item.Service}";
             var port = item.Ports.IsEmpty
-                ? item.ExposedPorts.IsEmpty ? Insight("No publication listed", "未列出发布端口") :
-                    $"{ExposedLabel} · {Inventory.Exposure(item.ExposedPorts[0])}" :
-                Publication(item.Ports[0]) + (item.Ports.Length == 1 ? "" : $"  +{item.Ports.Length - 1}");
-            var status = Known(item.Status);
-            return Hit(Row(
-                Column(Title(row.Cells[0]).ToolTip(row.Cells[0]), Caption(group).ToolTip(group)).Gap(3).Grow(),
-                Column(Text(state).MaxLines(1).Color(color).FontWeight(600), Caption(status).ToolTip(status))
-                    .Gap(3).Grow(),
-                Column(Text(port).MaxLines(1).ToolTip(port), Caption(Known(item.Image)).ToolTip(Known(item.Image)))
-                    .Gap(3).Grow(),
-                Glyph(I.ChevronRight20Regular, 15).Foreground(Muted))
-                .AlignItems(Align.Center).Padding(10, 0).Gap(8).Height(58).CornerRadius(5),
-                () => Open(row)).AccessibleName($"{row.Cells[0]} · {state} · {Words.Details}").TestId("overview-row");
+                ? item.ExposedPorts.IsEmpty ? "—" : $"{ExposedLabel} · {Inventory.Exposure(item.ExposedPorts[0])}"
+                : Publication(item.Ports[0]) + (item.Ports.Length == 1 ? "" : $"  +{item.Ports.Length - 1}");
+            var status = string.IsNullOrWhiteSpace(item.Status) ? "" : item.Status;
+            return Row(Row(
+                    Column(Title(row.Cells[0]).ToolTip(row.Cells[0]), Caption(group).ToolTip(group)).Gap(2).Grow(),
+                    Column(Row(Icon(I.Circle20Filled).Width(8).Height(8).Color(color), Text(state).MaxLines(1))
+                            .AlignItems(Align.Center).Gap(6),
+                        Show(() => status.Length > 0, () => Caption(status).ToolTip(status)))
+                        .Gap(2).Width(() => Compact ? 92 : 156),
+                    Column(Text(port).MaxLines(1).ToolTip(port), Caption(Known(item.Image)).ToolTip(Known(item.Image)))
+                        .Gap(2).Grow())
+                    .AlignItems(Align.Center).Gap(10).Grow(),
+                ActionIcon(I.DocumentText20Regular, Words.Logs, () => _ = Open(row, DetailTab.Logs)).TestId("overview-logs"),
+                ActionIcon(I.Pulse20Regular, Words.Metrics, () => _ = Open(row, DetailTab.Metrics)).TestId("overview-metrics"))
+                .AlignItems(Align.Center);
         }
+
+        bool Compact => owner.window.Size.Width < 1000;
 
         Node BreakdownList()
         {
             var filter = Filter;
-            var rows = filter == Breakdown.All ? data.Rows : data.Rows.Where(r => Matches(r.Container!, filter)).ToArray();
+            var rows = filter == Breakdown.All ? MatchesQuery : MatchesQuery.Where(r => Matches(r.Container!, filter)).ToArray();
             if (rows.Length == 0)
-                return Center(Caption(data.Rows.Length == 0 ? Words.EmptySection(Words.Containers) :
-                    filter == Breakdown.Attention ? Insight("No issues reported in this snapshot", "此快照未报告异常") : Words.NoMatchingResources));
+                return Center(Glyph(data.Rows.Length == 0 ? I.Box20Regular : I.Search20Regular, 30).Foreground(Muted),
+                    Title(data.Rows.Length == 0 ? Words.EmptySection(Words.Containers) :
+                        filter == Breakdown.Attention && totals.Issues == 0
+                            ? Insight("No issues reported in this snapshot", "此快照未报告异常") : Words.NoMatchingResources),
+                    Show(() => data.Rows.Length > 0, () => Button(Words.ClearFilters, () =>
+                    {
+                        Filter = Breakdown.All;
+                        _ = Find("");
+                    }).TestId("overview-clear")));
             return Column(
-                Row(Caption(Insight("Container / owner", "容器 / 归属")).Grow(),
-                    Caption(Words.RuntimeStatus).Grow(),
-                    Caption(Insight("Engine ports / image", "引擎端口 / 镜像")).Grow())
-                    .Gap(8).Padding(10, 6, 33, 6), HRule(),
-                List(() => rows.Skip(Start).Take(Inventory.PageSize), row => row.Id, Entry).ItemExtent(58).Grow(),
-                Show(() => rows.Length > Inventory.PageSize, () => Row(
-                    Text(() => $"{Start + 1} – {Math.Min(Start + Inventory.PageSize, rows.Length)} / {rows.Length}").Grow(),
-                    ActionIcon(I.ChevronLeft20Regular, Words.PreviousPage, () => Start -= Inventory.PageSize)
-                        .Enabled(() => Start > 0),
-                    ActionIcon(I.ChevronRight20Regular, Words.NextPage, () => Start += Inventory.PageSize)
-                        .Enabled(() => Start + Inventory.PageSize < rows.Length).TestId("overview-next"))
-                    .Padding(10, 0).AlignItems(Align.Center))).Grow();
+                Row(Caption(Words.Containers).Grow(), Caption(Words.Status).Width(() => Compact ? 92 : 156),
+                    Caption(Words.PublishedPorts).Grow())
+                    .Gap(10).Padding(16, 7, 74, 7).Background(Side), HRule(),
+                ListView(() => rows.Skip(Start).Take(Inventory.PageSize), row => row.Id, Entry)
+                    .ItemHeight(58).Selects(SelectionMode.None).TypeAheadText(row => row.Cells[0])
+                    .ItemContainer((row, node) => node.TestId("overview-row"))
+                    .OnItemInvoked(row => _ = Open(row)).AccessibleName(Words.Containers).Grow(),
+                InventoryPager(Words.Containers, () => rows.Length, () => Start, start => Start = start, "overview-next")).Grow();
         }
 
         protected override Node Build()
@@ -179,26 +229,32 @@ internal sealed partial class Shell
             endpoint = $"{TransportName(EngineTarget(lease.Profile))} · {lease.Endpoint}";
             if (owner.VerifiedReader(engine)) access = Insight("Direct access", "直接操作");
 #endif
+            var filter = TextField(() => Search, value => _ = Find(value)).ClearButton(true).MaxLength(128)
+                .Placeholder(Words.ContainerFilter).AccessibleName(Words.FilterContainers).TestId("overview-filter")
+                .Width(() => Compact ? 168 : 252);
+            owner.listFilter = new(filter);
             return Column(
-                Row(Glyph(I.Server20Regular, 26).Foreground(Blue),
-                    Column(Text(() => owner.ConnectionLabel(lease)).FontSize(18).FontWeight(600).MaxLines(1),
-                        Caption($"{engine.Kind} · API {engine.ApiVersion} · {endpoint}").ToolTip(endpoint)).Grow(),
-                    Pill(access).TestId("overview-access"), Caption(Words.SnapshotAt(data.At.ToString("HH:mm:ss")))
-                        .ToolTip($"{Words.SnapshotTime} · {data.At:yyyy-MM-dd HH:mm:ss}\n{Words.Session} · {lease.Generation}"))
+                Row(Image(engine.Kind == EngineKind.Podman ? ConnectionMarks.Podman : ConnectionMarks.Docker)
+                        .Width(34).Height(34),
+                    Column(Text(() => owner.ConnectionLabel(lease)).FontSize(16).FontWeight(600).MaxLines(1),
+                        Caption($"{engine.Kind} · API {engine.ApiVersion} · {endpoint}").ToolTip(endpoint)).Gap(2).Grow(),
+                    Pill(access).TestId("overview-access"),
+                    ActionIcon(I.Info20Regular, Words.ConnectionDetails, owner.ShowSessionDetails))
                     .AlignItems(Align.Center).Gap(10),
-                Row(Stat(Breakdown.All, Words.Containers, data.Rows.Length, Blue),
+                Segmented(() => (int)Filter, index => { Start = 0; Filter = (Breakdown)index; },
+                    Stat(Breakdown.All, Words.Containers, data.Rows.Length, ThemeColors.Foreground),
                     Stat(Breakdown.Running, Words.Running, totals.Running, ThemeColors.Success),
                     Stat(Breakdown.Attention, Insight("Attention", "需要关注"), totals.Issues, totals.Issues > 0 ? ThemeColors.Critical : Muted),
                     Stat(Breakdown.Exited, Words.Exited, totals.Exited, Muted),
-                    Stat(Breakdown.Published, Insight("Published", "有发布端口"), published, Blue)).Gap(7),
-                Dynamic(BreakdownList).Grow(),
+                    Stat(Breakdown.Published, Insight("Published", "有发布端口"), published, ThemeColors.Foreground))
+                    .Height(68).AccessibleName(Words.FilterContainers).TestId("overview-filters"),
                 HRule(),
-                Row(Text(Insight("Snapshot only. Open a container for metrics.", "仅显示快照。请进入容器查看指标。"))
-                        .FontSize(12).Color(Muted).Wrap().Grow(),
-                    Button(Words.ViewContainers, () => owner.Navigate(Section.Containers)),
-                    Button($"{Words.Projects} · {totals.Projects}", () => owner.Navigate(Section.Projects)))
-                    .AlignItems(Align.Center).Gap(8))
-                .AlignItems(Align.Stretch).Padding(16, 12).Gap(10).Grow();
+                Row(filter, Show(() => Busy, () => ProgressRing().Width(16).Height(16)), Spacer(),
+                    SubtleButton($"Compose · {totals.Projects}", () => owner.Navigate(Section.Projects)),
+                    Button(Words.ViewContainers, () => owner.Navigate(Section.Containers))).AlignItems(Align.Center).Gap(8),
+                Dynamic(BreakdownList).Enabled(() => !Busy).Grow())
+                .AlignItems(Align.Stretch).Padding(16, 12, 16, 4).Gap(10).Grow()
+                .Shortcut(new('f', KeyModifiers.Primary), () => filter.Focus());
         }
     }
 }

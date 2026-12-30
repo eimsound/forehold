@@ -26,7 +26,8 @@ public sealed partial class EngineUiTests
     static void ConfirmShell(UITest ui)
     {
         ui.Click(ui.FindByText(Expected("Run", "运行")));
-        ui.RunAnimations();
+        // The connecting spinner runs until the transport answers.
+        ui.RunUntilIdle();
     }
 
     static void ConfirmReviewedStreams(UITest ui, Shell shell, SocketFixture server, string target, bool capture = false)
@@ -91,19 +92,19 @@ public sealed partial class EngineUiTests
         var p = lease.Profile;
         ui.Click("open-terminal");
         WaitFor(ui, "terminal-preview");
-        shell.Target = new(p.Id, p.LocalPath, p.Context, p.Target, "renamed", true);
+        shell.Target = new(p.Id, p.LocalPath, p.Context, p.Target, "renamed");
         ui.RunUntilIdle();
-        Assert.NotEmpty(ui.FindAllContainingText($"{UiText.Words.ProdPrefix}renamed · Docker · {p.Id}"));
+        Assert.NotEmpty(ui.FindAllContainingText($"renamed · Docker · {p.Id}"));
         ui.Click("terminal-preview");
         WaitFor(ui, "terminal-ready");
         ConfirmShell(ui);
         ui.RunUntil(() => ui.FindAll<TerminalNode>().Count == 1);
-        shell.Target = new(p.Id, p.LocalPath, p.Context, p.Target, "updated", true);
+        shell.Target = new(p.Id, p.LocalPath, p.Context, p.Target, "updated");
         ui.RunUntilIdle();
         ui.Hover("log-tab");
         ui.AdvanceTime(TimeSpan.FromSeconds(1));
         ui.RunAnimations();
-        ui.RunUntil(() => ui.FindAllContainingText($"{UiText.Words.ProdPrefix}updated · Docker · {p.Id}").Count > 0);
+        ui.RunUntil(() => ui.FindAllContainingText($"updated · Docker · {p.Id}").Count > 0);
         ui.Click("logs-close");
         ui.RunUntil(() => server.TerminalClosed);
         ui.Click("open-log");
@@ -111,7 +112,7 @@ public sealed partial class EngineUiTests
         ui.Hover("log-tab");
         ui.AdvanceTime(TimeSpan.FromSeconds(1));
         ui.RunAnimations();
-        ui.RunUntil(() => ui.FindAllContainingText($"{UiText.Words.ProdPrefix}updated · {shell.ActiveLog!.Title}").Count > 0);
+        ui.RunUntil(() => ui.FindAllContainingText($"updated · {shell.ActiveLog!.Title}").Count > 0);
         Assert.Same(lease, shell.Engine.Lease);
     }
 
@@ -172,7 +173,8 @@ public sealed partial class EngineUiTests
         ui.Expect("terminal-preview").IsAbsent();
         Assert.Empty(first.LogTabs);
         Assert.Empty(second.LogTabs);
-        Assert.Equal(reads, server.Requests.Count);
+        ui.RunUntil(() => !second.Connecting && !second.Loading);
+        Assert.Equal(reads + 3, server.Requests.Count);
 
         Assert.True(second.ActivateWorkspace(first));
         ui.RunUntilIdle();
@@ -230,7 +232,7 @@ public sealed partial class EngineUiTests
         Assert.Single(server.Writes, p => p.EndsWith("/exec"));
         Assert.True(first.ActivateWorkspace(second));
         ui.RunUntilIdle();
-        ui.Click(ui.Within(second).FindByTestId("workspace-close-1"));
+        CloseTab(ui, ui.Within(second).FindByTestId("workspace-1"));
         ui.RunUntil(() => server.TerminalClosed && !first.IsMounted);
         Assert.Null(tab.Terminal!.Console.Value);
         Assert.True(second.IsActiveWorkspace);
@@ -258,14 +260,14 @@ public sealed partial class EngineUiTests
         ConfirmShell(ui);
         ui.RunUntil(() => ui.FindAll<TerminalNode>().Count == 1);
         Assert.Equal(2, shell.LogTabs.Length);
-        ui.Click(ui.FindAll(n => n.TestIdentifier == "log-close").Last());
+        CloseTab(ui, ui.FindAll(n => n.TestIdentifier == "log-tab").Last());
         ui.RunUntil(() => server.TerminalClosed);
         Assert.Same(logs, shell.ActiveLog);
         Assert.Same(feed, logs.Live.Value);
         Assert.Same(viewer, ui.Find<LogView>());
         Assert.False(server.FollowClosed);
         Assert.Single(server.Requests, r => r.Contains("follow=true"));
-        ui.Click("log-close");
+        CloseTab(ui, ui.FindByTestId("log-tab"));
         ui.RunUntil(() => server.FollowClosed);
         Assert.True(ui.Await(shell.CloseAsync()));
     }
@@ -305,13 +307,13 @@ public sealed partial class EngineUiTests
         ui.Click("open-log");
         ui.RunUntil(() => shell.ActiveLog?.Snapshot.Value != null);
         Assert.Equal(2, shell.LogTabs.Length);
-        ui.Click("nav-Overview");
-        ui.Click("log-left");
+        ChooseSection(ui, Section.Overview);
+        ui.Click(ui.FindAll(n => n.TestIdentifier == "log-tab")[0]);
         ui.RunUntilIdle();
         Assert.Same(session, ui.Find<TerminalNode>().Session);
         Assert.Contains("fixture output", ui.Await(session.ReadAsync()));
         Assert.Single(server.Writes, p => p.EndsWith("/exec"));
-        if (bash) ui.Click("workspace-close-1");
+        if (bash) RetireOnlyWorkspace(ui);
         else ui.Click("logs-close");
         ui.RunUntil(() => server.TerminalClosed);
         Assert.Empty(shell.LogTabs);

@@ -38,10 +38,10 @@ public sealed class LocalizationTests
     }
 
     [Theory]
-    [InlineData(0, 4)]
-    [InlineData(28, 6)]
-    [InlineData(32, 4)]
-    [InlineData(40, 0)]
+    [InlineData(0, 8)]
+    [InlineData(28, 10)]
+    [InlineData(32, 8)]
+    [InlineData(48, 0)]
     public void MacTrafficLightsCenterInCustomTitleBar(float nativeHeight, float down)
     {
         var offset = MainApp.TrafficLightOffset(nativeHeight);
@@ -56,7 +56,7 @@ public sealed class LocalizationTests
         var other = new ResourceRow("other-id", ["Running", "custom status", "infra"]);
         var inventory = new Inventory([pod, other], DateTime.UnixEpoch);
         ResourceRow[] Filter(string query, Section section = Section.Pods) =>
-            inventory.Filter(query, TableViewSort.None, section, false, default);
+            inventory.Filter(query, TableViewSort.None, section, InventoryFilter.All, default).Rows;
 
         try
         {

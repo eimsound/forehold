@@ -23,7 +23,6 @@ internal sealed partial class Shell
     {
         if (!IsActiveWorkspace || Saving || connectionDialog != null) return;
         editing = p;
-        Production = p.Production;
         NamespacePreference = p.PreferredNamespace ?? "";
         DraftName = p.Label == files.OriginalLabel(p) ? "" : p.Label ?? "";
         var avatar = files.AvatarFor(p.Id);
@@ -86,7 +85,7 @@ internal sealed partial class Shell
             var original = files.OriginalLabel(p);
             if (!remove && !ValidAlias(label) && label != p.Label) { FormError = Words.InvalidName; return; }
             Profile? next = remove ? null : new(p.Id, p.LocalPath, p.Context, p.Target,
-                label.Length == 0 || label == (original ?? p.Context) ? original : label, Production, NamespacePreference.Trim() is "" ? null : NamespacePreference.Trim());
+                label.Length == 0 || label == (original ?? p.Context) ? original : label, NamespacePreference.Trim() is "" ? null : NamespacePreference.Trim());
             if (!CanChangeProfiles(p, message => FormError = message, next)) return;
             var avatar = remove ? Avatar.Automatic : PreviewAvatar;
             var profiles = (await files.ChangeAsync(p, next, avatar)).Where(Supported).ToArray();
@@ -151,7 +150,6 @@ internal sealed partial class Shell
                     .Header(AvatarText("Alias", "别名")).Placeholder(original).AlignSelf(Align.Stretch).TestId("cluster-name"),
                 Text(AvatarText($"Leave blank to restore {original}.", $"原名为 {original}，留空恢复原名。"))
                     .Wrap().Color(Muted).FontSize(12),
-                CheckBox(Words.MarkAsProduction, () => Production, v => Production = v).TestId("cluster-production"),
                 TextField(() => NamespacePreference, v => NamespacePreference = v)
                     .Header(Words.SuggestedNamespace).MaxLength(63).TestId("cluster-namespace"),
                 AvatarPicker(),

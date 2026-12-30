@@ -37,7 +37,7 @@ public class WebNodeBrowserTests : IDisposable
     static DesktopFiles Catalog(params JsonObject[] entries) => new(new() { ["profiles"] = new JsonArray(entries) });
 
     static Profile Alias(Profile p, string name) =>
-        new(p.Id, p.LocalPath, p.Context, p.Target, name, true, p.PreferredNamespace);
+        new(p.Id, p.LocalPath, p.Context, p.Target, name, p.PreferredNamespace);
 
     [Fact]
     public async Task ProfileEditsKeepTheServerIdAndRefreshNodeBindings()

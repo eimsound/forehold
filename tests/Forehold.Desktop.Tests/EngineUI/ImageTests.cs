@@ -9,7 +9,7 @@ public sealed partial class EngineUiTests
     static void SelectImage(UITest ui, Shell shell)
     {
         Connect(ui, shell);
-        ui.Click("nav-Images");
+        ChooseSection(ui, Section.Images);
         ui.RunUntil(() => shell.Page.FirstOrDefault()?.Id == SocketFixture.ImageId);
         ui.RunUntilIdle();
         ui.Click(ui.FindByText("public/api:v1"));
@@ -76,7 +76,10 @@ public sealed partial class EngineUiTests
         ui.Click("write-Create");
         WaitFor(ui, "write-options");
         ui.Type("write-input", "my-app");
-        ui.Click("write-options");
+        var options = ui.FindByTestId("write-options");
+        ui.Click(options);
+        ui.RunAnimations();
+        Assert.Same(options, ui.FindByTestId("write-options"));
         WaitFor(ui, "write-env");
         if (invalid != null)
         {
@@ -121,7 +124,7 @@ public sealed partial class EngineUiTests
         using var server = Seed(native);
         using var ui = Mount(out var shell);
         Connect(ui, shell);
-        ui.Click("nav-Images");
+        ChooseSection(ui, Section.Images);
         WaitFor(ui, "write-Pull");
         ui.Click("write-Pull");
         WaitFor(ui, "write-input");
@@ -149,13 +152,14 @@ public sealed partial class EngineUiTests
         using var ui = Mount(out var shell);
         shell.Options = shell.Options with { ConfirmChanges = false };
         Connect(ui, shell);
-        ui.Click("nav-Images");
+        ChooseSection(ui, Section.Images);
         ui.RunUntil(() => shell.Page.FirstOrDefault()?.Id == SocketFixture.ImageId);
         ui.Click(ui.FindByText("public/api:v1"));
         ui.Click("write-Create");
         WaitFor(ui, "write-options");
         ui.Type("write-input", "auth-api");
         ui.Click("write-options");
+        ui.RunAnimations();
         ui.Click("write-start");
         ui.Type("write-networks", "shop");
         ui.Type("write-binds", "/tmp/config:/config:ro");

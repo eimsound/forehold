@@ -21,15 +21,33 @@ internal sealed partial class Shell
         _ => Words.Failed
     };
 
+    static string NativeAddress(Profile p, NativeBinding binding) =>
+#if FOREHOLD_WEB
+        $"{binding.Key} · {Description(p)}";
+#else
+        $"{ScopeText(binding)} · {p.LocalPath}" + (binding.Tool == "" ? "" : $" · {binding.Tool}");
+#endif
+
     internal Node NativeWorkspace(Profile p) => Column(
-        Row(Glyph(I.Server20Regular), Title(p.Label ?? ApiName(p)).Grow(),
-            Show(() => p.Production, () => Pill(Words.Production)), Pill(Words.ReadOnly),
+        Row(Glyph(I.Server20Regular),
+            Column(Title(p.Label ?? ApiName(p)), Dynamic(() => Native is { } session
+                ? Caption(NativeAddress(p, session.Binding)).ToolTip(NativeAddress(p, session.Binding))
+                : null)).Grow().Gap(2),
+            Pill(Words.ReadOnly),
             Show(() => p.Target is SocketTarget { Kind: SocketKind.Containerd }, () =>
                 Button("nerdctl compose", OpenNodeCompose).Enabled(() => NativeLease != null && !NativeBusy)
-                    .ToolTip(Words.ConnectHint).TestId("node-compose")),
+                    .ToolTip("nerdctl compose").TestId("node-compose")),
+            Show(() => NativeData != null && window.Size.Width >= 980,
+                () => Caption(Words.SnapshotAt(NativeData!.At.ToString("HH:mm:ss")))),
+            Show(() => Native != null, () => Dynamic(() => NativeBusy
+                ? Button(Words.CancelRead, DisconnectActive).TestId("native-cancel-read")
+                : ActionIcon(I.ArrowSync20Regular, Words.RefreshList, () =>
+                {
+                    if (Native is { } current) _ = LoadNative(current, false);
+                }).TestId("native-refresh"))),
             ActionIcon(I.Edit20Regular, Words.EditConnection, () => ManageProfile(p))
                 .Enabled(() => !NativeBusy).TestId("native-edit"))
-            .Height(44).Padding(16, 0).Gap(10).AlignItems(Align.Center), HRule(),
+            .Height(52).Padding(16, 0).Gap(10).AlignItems(Align.Center), HRule(),
         Dynamic(() =>
         {
             if (Native is not { } session)
@@ -38,23 +56,11 @@ internal sealed partial class Shell
 #else
                 return new NativeConsent(this, p, SuggestedScope == "" ? p.PreferredNamespace ?? "" : SuggestedScope).Grow();
 #endif
-            var binding = session.Binding;
-            if (!SameConnection(binding.Profile, p)) return Center(Text(Words.ReconnectRequired));
-#if FOREHOLD_WEB
-            var address = $"{binding.Key} · {Description(p)}";
-#else
-            var address = $"{DriverName(binding.Mode)}   ·   {ScopeText(binding)}   ·   {p.LocalPath}" +
-                (binding.Tool == "" ? "" : $"   ·   {binding.Tool}");
-#endif
-            return Column(Row(Title(address).ToolTip(address).Grow(),
-                    Show(() => NativeData != null, () => Caption(Words.SnapshotAt(NativeData!.At.ToString("HH:mm:ss")))),
-                    Show(() => !NativeBusy, () => ActionIcon(I.ArrowSync20Regular, Words.RefreshList,
-                        () => _ = LoadNative(session, false)).TestId("native-refresh")),
-                    Show(() => NativeBusy, () => Button(Words.CancelRead, DisconnectActive).TestId("native-cancel-read")))
-                    .AlignItems(Align.Center).Padding(14, 6).Gap(8).Background(Side),
-                HRule(), Dynamic(() => NativeData is { } snapshot ? new NativeBrowser(this, session, snapshot).Grow()
-                    : Center(Text(Words.Loading))),
-                HRule(), Text(ScopeWarning).Wrap().Color(Muted).FontSize(12).Padding(14, 5),
+            if (!SameConnection(session.Binding.Profile, p)) return Center(Text(Words.ReconnectRequired));
+            return Column(Dynamic(() => NativeData is { } snapshot ? new NativeBrowser(this, session, snapshot).Grow()
+                    : Center(ProgressRing().AccessibleName(Words.Loading), Text(Words.Loading))),
+                HRule(), Row(Glyph(I.Info20Regular, 16), Text(ScopeWarning).Wrap().Grow().FontSize(12))
+                    .AlignItems(Align.Center).Gap(8).Foreground(Muted).Padding(16, 6),
                 Show(() => Dock, ActivityDock)).Grow();
         })).Grow();
 }

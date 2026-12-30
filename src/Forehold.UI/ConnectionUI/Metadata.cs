@@ -119,11 +119,9 @@ internal sealed partial class Shell
             var known = shell.Environments.Select(p => p.Target).OfType<DiscoveredTarget>()
                 .Select(d => (d.Source, d.Name, d.Endpoint)).ToHashSet();
             Node RowFor(DiscoveredTarget d) =>
-                Hit(Row(Column(Title(d.Name), Caption(d.Endpoint)).Grow().Gap(4),
+                Row(Column(Title(d.Name), Caption(d.Endpoint)).Grow().Gap(4),
                     Caption(ProviderName(d.Provider)), Show(() => known.Contains((d.Source, d.Name, d.Endpoint)), () => Pill(Words.Added)),
-                    Glyph(I.ChevronRight20Regular)).Gap(8).AlignItems(Align.Center).Height(56).Padding(10, 0),
-                    () => shell.SelectSource(new(EntryMode.Snapshot, d.Provider, SourceKind(d.Source), d)))
-                .ToolTip(d.Endpoint).TestId("metadata-entry");
+                    Glyph(I.ChevronRight20Regular)).Gap(8).AlignItems(Align.Center);
             return Column(Title(ConnectionText("Import engine metadata", "导入引擎元数据")),
                 RadioRow(LocalText("File format", "文件格式"), group => [group.RadioButton("Docker context", () => Kind == SocketKind.Docker, () => Reset("", SocketKind.Docker)),
                     group.RadioButton("Podman", () => Kind == SocketKind.Podman, () => Reset("", SocketKind.Podman))
@@ -144,7 +142,10 @@ internal sealed partial class Shell
 #endif
                     Button(Words.Preview, PreviewFile).TestId("metadata-preview")).Gap(6),
                 Show(() => Problem != "", () => Text(() => Problem).Wrap().Color(ThemeColors.Critical)),
-                HRule(), List(() => Entries, d => d, RowFor).ItemExtent(56).Grow())
+                HRule(), ListView(() => Entries, d => d, RowFor)
+                    .ItemHeight(56).Selects(SelectionMode.None).TypeAheadText(d => d.Name)
+                    .ItemContainer((d, row) => row.ToolTip(d.Endpoint).TestId("metadata-entry"))
+                    .OnItemInvoked(d => shell.SelectSource(new(EntryMode.Snapshot, d.Provider, SourceKind(d.Source), d))).Grow())
                 .Padding(20).Gap(12).Enabled(() => !Busy);
         }
     }

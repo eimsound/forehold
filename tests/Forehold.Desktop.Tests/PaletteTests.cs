@@ -9,6 +9,37 @@ namespace Forehold.Desktop.Tests;
 public sealed partial class WorkspaceTests
 {
     [Fact]
+    public void PaletteExpandsCollapsedComposeProjectAndSelectsGroupedPage()
+    {
+        Seed();
+        using var ui = Mount(Inventory.PageSize);
+        var shell = Ready(ui);
+        ViewContainers(ui, shell);
+        var last = shell.Data!.Rows.Single(r => r.Cells[0] == "api-04095");
+        ui.Click("toggle-project");
+        Loaded(ui, shell);
+        Assert.Contains("store", shell.Data.Collapsed!);
+        Assert.Single(shell.Page);
+        int reads = calls.Count;
+
+        ui.PressShortcut('k');
+        ui.Fill("command-query", last.Cells[0]);
+        ui.RunUntil(() => ui.FindAll(n => n.TestIdentifier == "cached-0").Count > 0);
+        ui.Press(Key.Enter);
+        Loaded(ui, shell);
+        Assert.Empty(shell.Data.Collapsed!);
+        Assert.Same(last, shell.Selected);
+        Assert.Same(last, Assert.Single(shell.Page));
+        Assert.Equal(Inventory.PageSize, shell.Offset);
+        Assert.Equal(Inventory.PageSize + 1, shell.Count);
+        ChooseSection(ui, Section.Overview);
+        ViewContainers(ui, shell);
+        Assert.Empty(shell.Data!.Collapsed!);
+        ui.Expect("project-heading").IsVisible();
+        Assert.Equal(reads, calls.Count);
+    }
+
+    [Fact]
     public async Task PaletteRangeIndexDoesNotExpandMappingsOrReenumerateRows()
     {
         using var session = new Session();
@@ -87,12 +118,13 @@ public sealed partial class WorkspaceTests
         Files.Change(null, node);
         using var ui = Mount(3);
         var owner = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, owner);
         Loaded(ui, owner);
         var row = owner.Data!.Rows[1];
         int reads = calls.Count;
-        var other = OpenSibling(ui, owner);
-        ui.Click(ui.Within(other).FindByTestId($"profile-{node.Id}"));
+        var other = OpenSibling(ui, owner, node);
+        owner.Screen = Surface.Workspace;
+        ui.RunUntilIdle();
         Assert.Equal(node, other.Target);
 
         ui.PressShortcut('k');
@@ -143,11 +175,12 @@ public sealed partial class WorkspaceTests
         for (int i = 0; i < 40; i++)
             Seed($"lab-{i:D2}" + (i < 25 ? "-east" : "") + (i is >= 10 and < 35 ? "-west" : ""));
         using var ui = Mount();
-        Ready(ui);
+        var owner = Ready(ui);
+        Loaded(ui, owner);
         ui.PressShortcut('k');
         ui.Fill("command-query", "lab-");
         var list = ui.FindByTestId<ListNode>("command-list");
-        Assert.Equal(40, list.Count);
+        Assert.Equal(41, list.Count);
 
         foreach (string query in new[] { "-east", "-west" })
         {
@@ -155,7 +188,7 @@ public sealed partial class WorkspaceTests
             ui.RunUntilIdle();
             Assert.True(list.FirstVisibleIndex > 0);
             ui.Fill("command-query", query);
-            Assert.Equal(25, list.Count);
+            Assert.Equal(26, list.Count);
             Assert.Equal(0, list.FirstVisibleIndex);
         }
         ui.RunUntil(() => ui.FindByTestId<TextNode>("command-status").Content ==
@@ -165,7 +198,7 @@ public sealed partial class WorkspaceTests
         Assert.True(list.FirstVisibleIndex > 0);
         ui.Press(Key.ArrowUp);
         Assert.Equal(0, list.FirstVisibleIndex);
-        Assert.Empty(calls);
+        Assert.Equal(3, calls.Count);
     }
 
     [Fact]
@@ -174,7 +207,7 @@ public sealed partial class WorkspaceTests
         for (int i = 0; i < 25; i++) Seed($"store-{i:D2}");
         using var ui = Mount(40);
         var shell = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, shell);
         Loaded(ui, shell);
         int reads = calls.Count;
         ui.PressShortcut('k');
@@ -200,7 +233,7 @@ public sealed partial class WorkspaceTests
         Seed("store");
         using var ui = Mount(40);
         var shell = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, shell);
         Loaded(ui, shell);
         int reads = calls.Count;
         ui.PressShortcut('k');
@@ -224,10 +257,10 @@ public sealed partial class WorkspaceTests
         Seed("lab");
         using var ui = Mount(20500);
         var s = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, s);
         Loaded(ui, s);
         var row = s.Data!.Rows.Single(r => r.Cells[0] == "api-20001");
-        ui.Click("nav-Images");
+        ChooseSection(ui, Section.Images);
         Loaded(ui, s);
         int reads = calls.Count;
         ui.PressShortcut('k');
@@ -250,8 +283,9 @@ public sealed partial class WorkspaceTests
         ui.Press(Key.ArrowDown);
         ui.Press(Key.ArrowUp);
         ui.Press(Key.Enter);
-        ui.RunUntilIdle();
+        Loaded(ui, s);
         Assert.Equal(Section.Containers, s.Area);
+        Assert.NotNull(s.Data!.Collapsed);
         Assert.Same(row, s.Selected);
         Assert.Contains(row, s.Page);
         ui.Press(Key.ArrowLeft, KeyModifiers.Alt);
@@ -268,7 +302,7 @@ public sealed partial class WorkspaceTests
         Files.Save(new Appearance(ThemeMode.Light));
         using var ui = Mount();
         var s = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, s);
         Loaded(ui, s);
         ui.Focus("commands");
         ui.Press('/', KeyModifiers.Control);

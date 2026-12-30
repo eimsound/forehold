@@ -24,7 +24,7 @@ internal sealed partial class Shell
         var failed = row.Members?.Any(m => Candidate(row, m) && NeedsAttention(m)) == true;
         void Open(bool rebuild) => ShowCompose(row, failed, rebuild);
 
-        return Column(Button(Words.EditYAML, () => Open(false)).TestId("compose-editor"),
+        return Row(AccentButton(Words.EditYAML, () => Open(false)).TestId("compose-editor"),
             Button(RebuildLabel, () => Open(true)).Enabled(() => failed).TestId("compose-rebuild")
                 .ToolTip(Chinese ? "核对工程后仅预览影响" : "Review the project to preview impact only"))
             .AlignItems(Align.Start).Gap(6).Padding(12, 0);
@@ -224,16 +224,16 @@ internal sealed partial class Shell
                 if (navigateLine > 0) current.GoToLine(navigateLine);
                 navigateLine = 0;
             });
-            Node TabButton(string label, bool diff, Action click) => Hit(Column(
-                Text(label).FontWeight(600).Padding(8, 6),
-                Row().Height(2).AlignSelf(Align.Stretch).Background(() => (Changes != null) == diff ? Blue : ClearFill).AlignSelf(Align.Stretch))
-                .Foreground(() => (Changes != null) == diff ? Blue : Muted), click);
-
+            var tabs = SelectorBar(() => Changes == null ? 0 : 1, index =>
+            {
+                if (index == 0) Edit();
+                else if (Changes == null) _ = Compare();
+            }, SelectorBarItem(Words.Edit).ItemContainer(button => button.TestId("yaml-edit")),
+                SelectorBarItem(Words.CompareChanges).ItemContainer(button => button.TestId("yaml-diff")));
             var export = Button(Words.ExportYAML, Export).TestId("yaml-export");
             if (host is IComposeFiles) export.ToolTip(Words.ExportHint);
             return Column(
-                Row(TabButton(Words.Edit, false, Edit).TestId("yaml-edit"),
-                    TabButton(Words.CompareChanges, true, () => _ = Compare()).TestId("yaml-diff"),
+                Row(tabs,
                     Show(() => !importing, () => Button(ActionsTitle, BeginActions).ToolTip(CliHint)
                         .Enabled(() => HasActions && !Dirty && !Blocked && !Discard).TestId("compose-actions")),
                     Text(Words.Unsaved).Color(ThemeColors.Caution).Visible(() => Dirty), Spacer(),
@@ -241,7 +241,7 @@ internal sealed partial class Shell
                     export)
                     .Gap(10).AlignItems(Align.Center).Enabled(() => Busy == ""),
                 Column(editor.Grow().Visible(() => Changes == null),
-                    Dynamic(() => Changes is { } comparison ? Diff(comparison) : Row()),
+                    Dynamic(() => Changes is { } comparison ? PageEntrance(Diff(comparison)) : Row()),
                     Row(Caption(Path.GetFileName(document.FilePath)).Grow().ToolTip(document.FilePath),
                         Show(() => host is IComposeDeployment, () => Button(DeployTitle, BeginDeployment).ToolTip(CliHint).TestId("compose-deploy")
                             .Enabled(() => CanTest && !Dirty && !Blocked && !Discard && Busy == "")),
@@ -265,7 +265,7 @@ internal sealed partial class Shell
             Stage.Impact => ImpactTitle,
             Stage.Actions => ActionsTitle,
             Stage.Edit => Words.EditYAML,
-            _ => rebuild ? $"{ImpactTitle} · {Words.OpenComposeYAML}" : Words.OpenComposeYAML
+            _ => importing ? ImportTitle : rebuild ? $"{ImpactTitle} · {Words.OpenComposeYAML}" : Words.OpenComposeYAML
         };
 
         static string ImpactTitle => ActionText("Rebuild impact preview", "重建影响预览");
@@ -365,10 +365,13 @@ internal sealed partial class Shell
 
         void OpenReplica(ResourceRow member)
         {
-            if (!ImpactCurrent() || shell.containers == null || shell.Data?.Source != shell.containers) return;
+            if (!ImpactCurrent() || shell.containers == null ||
+                (shell.Area == Section.Projects ? shell.Data?.Source != shell.containers :
+                    shell.Area != Section.Containers || !shell.Page.Contains(row))) return;
             Close();
             shell.Navigate(Section.Containers);
             if (shell.Area != Section.Containers) return;
+            shell.FilterBy = InventoryFilter.All;
             shell.Query = member.Id;
             _ = shell.Project(member: member);
         }
@@ -419,12 +422,13 @@ internal sealed partial class Shell
                     $"缓存清单 · {stamp} · {affected.Length} 个服务 · {total} 个副本")).FontWeight(600).Wrap(),
                 Text(ActionText("A service with a non-running or unhealthy replica may be affected as a whole. Known one-offs excluded. Ownership unverified.",
                     "按未运行或不健康的成员筛选服务，影响可能涉及同服务全部副本。已排除已知一次性容器。标签和 YAML 位置无法证实归属。")).Wrap().Color(Muted),
-                Row(List(() => affected, s => s.Name, s =>
-                    Hit(Column(Text(s.Name).MaxLines(1).ToolTip(s.Name).FontWeight(600),
-                            Caption(ActionText("Needs attention", "需关注") + $" · {s.Failed} / {s.Replicas.Length}"))
-                        .Padding(8).Gap(4).Background(() => FocusedService == s ? Tint : ClearFill),
-                        () => FocusedService = s).TestId("impact-service-" + s.Name))
-                    .ItemExtent(58).Width(() => Math.Min(260, shell.window.Size.Width * .26f)).TestId("impact-services"),
+                Row(ListView(() => affected, s => s, s =>
+                        Column(Text(s.Name).MaxLines(1).ToolTip(s.Name).FontWeight(600),
+                            Caption(ActionText("Needs attention", "需关注") + $" · {s.Failed} / {s.Replicas.Length}")).Gap(4))
+                    .ItemHeight(58).TypeAheadText(s => s.Name)
+                    .Selects(() => FocusedService, service => { if (service != null) FocusedService = service; })
+                    .ItemContainer((s, row) => row.TestId("impact-service-" + s.Name))
+                    .Width(() => Math.Min(260, shell.window.Size.Width * .26f)).TestId("impact-services"),
                     VRule(), Dynamic(() => ServiceDetails(FocusedService!))).Gap(10).Grow(),
                 Row(Result(), Button(Words.BackToEditor, BackToDocument).TestId("impact-back"),
                     Button(Words.Test, () =>

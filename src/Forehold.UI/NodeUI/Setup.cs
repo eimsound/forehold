@@ -38,7 +38,7 @@ internal sealed partial class Shell
     static bool ScopeValid(string value) => value.Length is > 0 and <= 255 && char.IsAsciiLetterOrDigit(value[0])
         && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
 
-    internal static Profile NativeProfile(Profile? previous, Access driver, string label, string path, string scope, bool prod)
+    internal static Profile NativeProfile(Profile? previous, Access driver, string label, string path, string scope)
     {
         if (previous != null && Driver(previous) != driver || !LocalReference(path) || !SafeText(label) ||
             label.Trim().Length is 0 or > 80 || driver == Access.Apple && Path.GetFileName(path) != "container" ||
@@ -51,7 +51,7 @@ internal sealed partial class Shell
             _ => throw new ArgumentException()
         };
         return new(previous?.Id ?? Guid.NewGuid(), path, driver == Access.Apple ? ApplePurpose : null, target,
-            label.Trim(), prod, driver == Access.Containerd ? scope == "" ? null : scope : previous?.PreferredNamespace);
+            label.Trim(), driver == Access.Containerd ? scope == "" ? null : scope : previous?.PreferredNamespace);
     }
 
     internal void EditNative(Profile p, bool remove)
@@ -88,14 +88,13 @@ internal sealed partial class Shell
         [State] private partial string LabelText { get; set; } = previous?.Label ?? "";
         [State] private partial string PathText { get; set; } = previous?.LocalPath ?? "";
         [State] private partial string Scope { get; set; } = previous?.PreferredNamespace ?? "";
-        [State] private partial bool Prod { get; set; } = previous?.Production ?? false;
         [State] private partial string Problem { get; set; } = "";
 
         async Task Submit()
         {
             if (!IsMounted || Busy || Delete && previous == null) return;
             Profile? next;
-            try { next = Delete ? null : NativeProfile(previous, Mode, LabelText, PathText, Scope, Prod); }
+            try { next = Delete ? null : NativeProfile(previous, Mode, LabelText, PathText, Scope); }
             catch (ArgumentException) { Problem = Words.InvalidProfile + " " + Hint(Mode); return; }
             if (!shell.CanChangeProfiles(previous, message => Problem = message, next)) return;
             shell.Saving = Busy = true;
@@ -125,7 +124,6 @@ internal sealed partial class Shell
                 .AlignSelf(Align.Stretch).TestId("native-path")),
             Show(() => Mode == Access.Containerd, () => TextField(() => Scope, v => Scope = v)
                 .Header(Words.SuggestedNamespace).MaxLength(255).AlignSelf(Align.Stretch).TestId("native-default")),
-            CheckBox(Words.MarkAsProduction, () => Prod, v => Prod = v),
             Text(Words.ConnectSeparately).Wrap().Color(Muted)).Gap(12);
 
         protected override Node Build() => Column(

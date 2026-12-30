@@ -61,11 +61,11 @@ sha256sum -c "$name.tar.gz.sha256" &&
 
 ### Connect from the desktop
 
-Desktop uses your local permissions without a Forehold login. Click **+** at the bottom of the left rail to add a connection. Opening the picker or saving a profile does not contact the target. Socket access can give extensive control over a host.
+Desktop uses your local permissions without a Forehold login. Click **+** at the bottom of the left rail to add a connection. Verify the destination before saving. Selecting an engine or cluster connects automatically. Socket access can give extensive control over a host.
 
-- Under **Engines & clusters**, choose **Docker** or **Podman**. Enter a connection name and the absolute Unix socket path. Choose **Save**, then **Connect**. See [engine installation options](docs/installation.md) if needed.
-- For a VM, use **Connect by product** and check the [preset’s API and endpoint](docs/remote-connections.md#choose-a-product). For a saved Docker context or Podman connection, use **Transport & import → Import JSON**. Save the profile and verify the endpoint before connecting.
-- Under **Engines & clusters**, choose **Kubernetes**, preview your kubeconfig and add the contexts you trust. Check the destination even if you recognize its [alias or avatar](docs/avatars.md). Select [**Connect**](docs/desktop-kubernetes.md#kubernetes-on-desktop) to open Pods in the configured namespace. If the context has no namespace, choose one first.
+- Under **Engines & clusters**, choose **Docker** or **Podman**. Enter a connection name and the absolute Unix socket path. Choose **Save** to connect. See [engine installation options](docs/installation.md) if needed.
+- For a VM, use **Connect by product** and check the [preset’s API and endpoint](docs/remote-connections.md#choose-a-product). For a saved Docker context or Podman connection, use **Transport & import → Import JSON**. Verify the endpoint before saving.
+- Under **Engines & clusters**, choose **Kubernetes**, preview your kubeconfig and add the contexts you trust. Check the destination even if you recognize its [alias or avatar](docs/avatars.md). Import opens the first new cluster and can run configured [credential plugins](docs/desktop-kubernetes.md#kubernetes-on-desktop).
 
 Connecting enables the reads, writes, streams and terminals the target supports. Unavailable actions explain missing tools, permissions or state in place. Controllers can undo changes to managed resources.
 

@@ -176,7 +176,7 @@ public sealed partial class WebComposeTests : IAsyncLifetime
         await using var native = new ComposeGateway(catalog);
         if (kind == SocketKind.Containerd)
         {
-            var edited = new Profile(profile.Id, SocketPath, null, profile.Target, "renamed", true, "green");
+            var edited = new Profile(profile.Id, SocketPath, null, profile.Target, "renamed", "green");
             catalog.Handle("profiles/save", new() { ["profile"] = JsonSerializer.SerializeToNode(edited, WorkspaceJson.Default.Profile) });
         }
         Task<JsonObject> Call(string action, JsonObject body) => native.Handle(action, body, stop.Token);

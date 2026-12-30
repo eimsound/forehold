@@ -26,8 +26,8 @@ internal sealed partial class Shell
 
         Node CreateForm() => Column(
             CheckBox(EngineText("Customize container", "自定义容器设置"), () => Configure,
-                v => { Configure = v; FormError = ""; }).TestId("write-options"),
-            Show(() => Configure, () => Column(
+                v => { Configure = v; FormError = ""; }).Semantics(s => s.Expanded(Configure)).TestId("write-options"),
+            Collapsible(() => Configure, () => Column(
                 Text(EngineText("One entry per line, up to 32 each.", "每行一项，每栏最多 32 项。")).Color(Muted),
                 CheckBox(EngineText("Start after creation", "创建后启动"), () => StartAfterCreate,
                     value => StartAfterCreate = value).TestId("write-start"),
@@ -46,13 +46,14 @@ internal sealed partial class Shell
                     TextArea(() => Volumes, v => Volumes = v).Header(EngineText("Named volumes", "命名卷"))
                         .Placeholder("data:/app/data").MaxLength(4096).Height(86).Grow().TestId("write-volumes")).Gap(10),
                 Row(Column(Caption(EngineText("Restart policy", "重启策略")),
-                        ComboBox(() => Restart, v => Restart = v, ["no", "always", "unless-stopped", "on-failure"])
+                        OpaqueComboBox(() => Restart, v => Restart = v, ["no", "always", "unless-stopped", "on-failure"])
                             .TestId("write-restart")).Gap(4).Width(180),
                     TextField(() => Cpu, v => Cpu = v).Header(EngineText("CPU cores", "CPU 核数"))
                         .Placeholder("0.5").MaxLength(20).Grow().TestId("write-cpu"),
                     TextField(() => Memory, v => Memory = v).Header(Words.MemoryLimit + " (MiB)")
                         .Placeholder("≥ 6").MaxLength(13).Grow().TestId("write-memory"))
-                    .Gap(10).AlignItems(Align.End)).Gap(8)),
+                    .Gap(10).AlignItems(Align.End)).Gap(8),
+                ExpanderStyles.ExpandMotion, ExpanderStyles.CollapseMotion).Enabled(() => Configure),
             Show(() => FormError.Length > 0, () => Text(() => FormError).Color(ThemeColors.Critical).Wrap()
                 .TestId("write-form-error"))).Gap(8);
 

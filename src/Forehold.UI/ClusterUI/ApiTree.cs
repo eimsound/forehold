@@ -9,47 +9,96 @@ internal sealed partial class Shell
 {
     Observation<ImmutableList<ApiGroup>>? apiGroups;
     readonly Dictionary<(string, string), Observation<ImmutableList<ResourceType>>> apiTypes = [];
-    readonly HashSet<(string, string?)> expanded = [];
     readonly HashSet<(string?, string?)> expanding = [];
     readonly HashSet<(string?, string?)> failed = [];
-    ListNode<NavEntry, NavEntry>? sidebar;
+    readonly HashSet<string> expandedApiKeys = [];
 
     void ResetTree()
     {
         apiGroups = null;
         apiTypes.Clear();
-        expanded.Clear();
         expanding.Clear();
         failed.Clear();
-        collapsed.Add(Group.ApiGroups);
-        sidebar = null;
+        if (sidebar is { IsMounted: true } tree)
+        {
+            tree.SetItemExpanded("section-ApiGroups", false);
+            foreach (var key in expandedApiKeys) tree.SetItemExpanded(key, false);
+        }
+        else sidebar = null;
+        expandedApiKeys.Clear();
     }
 
-    Node SidebarList()
+    void WatchExpansion(NavigationViewNode tree, string key)
     {
-        sidebar = List(() => SidebarRows, entry => entry, SidebarItem).ItemExtent(32).Grow().TestId("k-nav");
-        window.Post(RevealActive);
-        return sidebar;
+        // Only an explicit reveal or a closed-to-open transition should request
+        // an evicted version. Rebinding or scrolling must never cause another read.
+        var wasOpen = tree.IsItemExpanded(key);
+        Effect.Start(() =>
+        {
+            var open = tree.IsItemExpanded(key);
+            if (open && !wasOpen)
+            {
+                if (key.StartsWith("group-") || key.StartsWith("version-")) expandedApiKeys.Add(key);
+                // AppWindow.Post runs outside the component's scope. In an
+                // embedded window an await started there can resume off the UI
+                // thread and mutate the navigation tree during layout/disposal.
+                var owner = Browser;
+                uiContext.Post(_ =>
+                {
+                    if (IsMounted && Browser == owner && tree.IsMounted && tree.IsItemExpanded(key)
+                        && IsActiveWorkspace && !Discovering)
+                        FindEntry(SidebarRows, key)?.Load?.Invoke();
+                }, null);
+            }
+            wasOpen = open;
+        });
     }
 
     void RevealType(ResourceType? type)
     {
-        collapsed.Remove(type?.Section ?? Group.Cluster);
-        if (type?.Section == Group.ApiGroups && type.Generation != null)
+        if (KindQuery != "")
         {
-            expanded.Add((type.Group, null));
-            expanded.Add((type.Group, type.Version));
+            KindQuery = "";
+            BuildSidebar();
         }
-        BuildSidebar();
         window.Post(RevealActive);
     }
 
+    bool Revealing(NavigationViewNode tree, ResourceType type) =>
+        IsMounted && sidebar == tree && tree.IsMounted && View?.Type == type && !Discovering &&
+        KindQuery.Trim().Length == 0 && tree.IsItemExpanded("section-ApiGroups") &&
+        tree.IsItemExpanded($"group-{type.Group}") && tree.IsItemExpanded($"version-{type.Group}/{type.Version}");
+
     void RevealActive()
     {
-        if (sidebar is not { IsMounted: true } list || View == null) return;
-        // The manual picker may still be swapping out the old list when this runs.
-        var entry = SidebarRows.FirstOrDefault(e => e.Type?.Gvr == View.Type.Gvr);
-        if (entry != null && list.IndexOf(entry) >= 0) list.ScrollToItem(entry, ScrollAlignment.Nearest);
+        if (sidebar is not { IsMounted: true } tree || Discovering || Browser == null) return;
+        var type = View?.Type;
+        if (KindQuery.Trim().Length == 0)
+        {
+            if (type?.Generation != null)
+            {
+                var group = $"group-{type.Group}";
+                var version = $"version-{type.Group}/{type.Version}";
+                expandedApiKeys.Add(group);
+                expandedApiKeys.Add(version);
+                tree.SetItemExpanded("section-ApiGroups", true);
+                tree.SetItemExpanded(group, true);
+                tree.SetItemExpanded(version, true);
+                // A collapsed ancestor may leave no mounted listener for either key.
+                // Load only this route, even if its old sidebar entry is still cached.
+                if (apiTypes.GetValueOrDefault((type.Group, type.Version))?.IsCurrent != true)
+                {
+                    uiContext.Post(_ =>
+                    {
+                        if (Revealing(tree, type))
+                            DiscoveryRequest(type.Group, type.Version)?.Invoke();
+                    }, null);
+                    return;
+                }
+            }
+            else tree.SetItemExpanded($"section-{type?.Section ?? Group.Cluster}", true);
+        }
+        tree.BringItemIntoView(ResourceKey(type));
     }
 
     void RememberGroups(Observation<ImmutableList<ApiGroup>> result)
@@ -66,6 +115,18 @@ internal sealed partial class Shell
         apiTypes[(group, version)] = result;
         failed.Remove((group, version));
         BuildSidebar();
+        if (sidebar is { } tree && View?.Type is { Generation: not null } type &&
+            (type.Group, type.Version) == (group, version))
+            window.OnFrameTick(_ =>
+            {
+                // The virtualized pane needs a layout with the new children
+                // before it can scroll to a previously unmounted resource.
+                window.Post(() =>
+                {
+                    if (Revealing(tree, type)) tree.BringItemIntoView(ResourceKey(type));
+                });
+                return false;
+            });
     }
 
     async Task ExpandApi(string? group = null, string? version = null, bool refresh = false)
@@ -101,73 +162,54 @@ internal sealed partial class Shell
         }
     }
 
+    Action? DiscoveryRequest(string? group, string? version)
+    {
+        if (group == null ? apiGroups?.IsCurrent == true :
+            apiTypes.GetValueOrDefault((group, version!))?.IsCurrent == true) return null;
+        return () => _ = ExpandApi(group, version);
+    }
+
     void AddApiRows(List<NavEntry> rows)
     {
-        Status(null, null, apiGroups);
+        rows.Add(Refresh(null, null, apiGroups));
         if (apiGroups?.Value == null) return;
         foreach (var g in apiGroups.Value)
         {
             var name = g.Group == "" ? "core" : g.Group;
-            var single = g.Versions.Length == 1;
-            var open = expanded.Contains((g.Group, null));
-            rows.Add(new(name, Chevron(open), Api: g.Group, Depth: 1, Hint: single ? g.Versions[0] : null));
-            if (!open) continue;
-            foreach (var v in g.Versions)
+            if (g.Versions.Length == 1)
             {
-                if (!single)
-                {
-                    var show = expanded.Contains((g.Group, v));
-                    rows.Add(new(v, Chevron(show), Api: g.Group, ApiVersion: v, Depth: 2));
-                    if (!show) continue;
-                }
-                apiTypes.TryGetValue((g.Group, v), out var result);
-                Status(g.Group, v, result);
-                if (result?.Value == null || !result.IsCurrent) continue;
-                foreach (var t in result.Value)
-                    rows.Add(new(t.Kind, ResourceIcon(t), t, Api: g.Group, ApiVersion: v,
-                        Depth: single ? 2 : 3, Hint: $"{t.GroupVersion}/{t.Resource}"));
+                var version = g.Versions[0];
+                rows.Add(new($"group-{g.Group}", name, I.Folder20Regular, Hint: $"{name}/{version}",
+                    Children: Resources(g.Group, version), Load: DiscoveryRequest(g.Group, version)));
+            }
+            else
+            {
+                rows.Add(new($"group-{g.Group}", name, I.Folder20Regular, Children: g.Versions.Select(v =>
+                    new NavEntry($"version-{g.Group}/{v}", v, I.Folder20Regular,
+                        Children: Resources(g.Group, v), Load: DiscoveryRequest(g.Group, v))).ToArray()));
             }
         }
 
-        static VectorPath Chevron(bool open) => open ? I.ChevronDown20Regular : I.ChevronRight20Regular;
+        NavEntry[] Resources(string group, string version)
+        {
+            apiTypes.TryGetValue((group, version), out var result);
+            var refresh = Refresh(group, version, result);
+            return result is { Value: { } types, IsCurrent: true } ? [refresh, .. types.Select(ResourceEntry)] : [refresh];
+        }
 
-        void Status<T>(string? group, string? version, Observation<T>? observation) where T : class
+        NavEntry Refresh<T>(string? group, string? version, Observation<T>? observation) where T : class
         {
             var label = expanding.Contains((group, version)) ? Words.Discovering :
                 failed.Contains((group, version)) ? Words.DiscoveryFailedStaleData :
                 observation == null || !observation.IsCurrent ? Words.RefreshDiscovery :
                 observation.State != KState.Ok ? Problem(observation.State) : Words.RefreshDiscovery;
-            rows.Add(new(label, I.ArrowSync20Regular, Api: group ?? "", ApiVersion: version, Depth: -1));
-        }
-    }
-
-    Node ApiBranch(NavEntry entry)
-    {
-        var group = entry.Api!;
-        var version = entry.ApiVersion;
-        if (entry.Depth == -1)
-        {
-            var root = version == null;
             string Status()
             {
                 _ = AgeVersion;
-                var data = root ? apiGroups?.IsStale : apiTypes.GetValueOrDefault((group, version!))?.IsStale;
-                return data == true ? $"{Words.Stale} · {entry.Label}" : entry.Label;
+                return observation?.IsStale == true ? $"{Words.Stale} · {label}" : label;
             }
-            return Hit(Row(Glyph(entry.Icon, 13), Text(Status).FontSize(11).MaxLines(1).Grow())
-                .Height(32).AlignItems(Align.Center).Gap(5).Padding(root ? 8 : 24, 0).Foreground(Muted),
-                () => _ = ExpandApi(root ? null : group, version, true)).ToolTip(entry.Label)
-                .TestId(root ? "refresh-groups" : $"refresh-api-{group}/{version}");
+            return new(group == null ? "refresh-groups" : $"refresh-api-{group}/{version}", label, I.ArrowSync20Regular,
+                Invoke: () => _ = ExpandApi(group, version, true), Status: Status);
         }
-        return Hit(Row(Glyph(entry.Icon, 13), Text(entry.Label).MaxLines(1).Grow(), Caption(entry.Hint ?? ""))
-            .Height(32).Gap(5).Padding(entry.Depth * 10, 0).AlignItems(Align.Center), () =>
-            {
-                if (!expanded.Remove((group, version)))
-                {
-                    expanded.Add((group, version));
-                    if ((version ?? entry.Hint) is { } v) _ = ExpandApi(group, v);
-                }
-                BuildSidebar();
-            }).ToolTip(entry.Label).TestId(version == null ? $"group-{group}" : $"version-{group}/{version}");
     }
 }

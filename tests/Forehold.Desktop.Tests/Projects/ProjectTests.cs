@@ -4,6 +4,7 @@ using Forehold.Application;
 using Forehold.Connections;
 using Forehold.Diagnostics;
 using Fuju;
+using Fuju.Fluent;
 using Fuju.Testing;
 using Xunit;
 
@@ -43,7 +44,7 @@ public sealed class ProjectTests : IDisposable
         });
         shell = ui.Find<Shell>();
         ui.RunUntil(() => shell.Ready);
-        Click(ui, "connect");
+        ViewContainers(ui, shell);
         Assert.Equal(3, api.Calls.Count);
         return ui;
     }
@@ -87,7 +88,7 @@ public sealed class ProjectTests : IDisposable
         var item = new EngineRow(source, [], null, null, null, null, null,
             [new("::", 7000, 9000, "tcp,udp", 4)]) { ExposedPorts = [new(5000, "udp", 10)] };
         var inventory = new Inventory([new ResourceRow("row", ["name", "running"], container: item)], DateTime.Now);
-        ResourceRow[] Filter(string q) => inventory.Filter(q, TableViewSort.None, Section.Containers, false, default);
+        ResourceRow[] Filter(string q) => inventory.Filter(q, TableViewSort.None, Section.Containers, InventoryFilter.All, default).Rows;
         Assert.Single(Filter("5007"));
         Assert.Single(Filter("9002"));
         Assert.Single(Filter("host:7003/udp"));
@@ -121,12 +122,14 @@ public sealed class ProjectTests : IDisposable
     {
         api.Hold = true;
         using var ui = Connect();
-        Click(ui, "nav-Projects");
+        ChooseSection(ui, Section.Projects);
+        Loaded(ui);
         ui.Click("project-assets");
         ui.RunUntil(() => api.Calls.Count == 4);
-        Click(ui, "nav-Containers");
+        ChooseSection(ui, Section.Containers);
+        Loaded(ui);
         ui.RunUntil(() => api.Cancelled);
-        Assert.Equal(5, shell.Count);
+        Assert.Equal(5, shell.Page.Count(r => r.Container != null));
         Assert.Equal(4, api.Calls.Count);
         Assert.Equal(Section.Containers, shell.Area);
         Assert.Null(shell.Data!.Scan);
@@ -136,6 +139,7 @@ public sealed class ProjectTests : IDisposable
     public void ContainerAndHostFiltersUseSeparatePortEvidence()
     {
         using var ui = Connect();
+        Click(ui, "group-projects");
         Search(ui, "5353");
         Assert.Equal(2, shell.Count);
         var exposed = shell.Page.Single(r => r.Cells[0] == "runner");
@@ -156,9 +160,27 @@ public sealed class ProjectTests : IDisposable
         Click(ui, "close-detail");
         Search(ui, "host:53");
         Assert.Empty(shell.Page);
-        Click(ui, "nav-Overview");
+        ChooseSection(ui, Section.Overview);
+        Loaded(ui);
         ui.Click("overview-Published");
         Assert.Single(ui.FindAll(n => n.TestIdentifier == "overview-row"));
+        Assert.Equal(3, api.Calls.Count);
+    }
+
+    [Fact]
+    public void ComposeGroupOpensItsEditorWithoutLosingFilterOrFetchingAnotherInventory()
+    {
+        using var ui = Connect();
+        Search(ui, "runner");
+        ui.Expect("inventory-count").HasText("1 / 5");
+        ui.Click("row-compose");
+        ui.RunAnimations();
+        ui.Expect("yaml-project").IsVisible();
+        ui.Click("yaml-close");
+        Loaded(ui);
+        Assert.Equal("shop", shell.Selected?.Id);
+        Assert.Equal("runner", shell.Query);
+        Assert.Equal(Section.Containers, shell.Area);
         Assert.Equal(3, api.Calls.Count);
     }
 
@@ -166,7 +188,7 @@ public sealed class ProjectTests : IDisposable
     public void GroupingFiltersChildrenButKeepsCompleteProjectAndDrillsIntoFailedReplica()
     {
         using var ui = Connect();
-        Click(ui, "group-projects");
+        Assert.NotNull(shell.Data!.Collapsed);
         Assert.Equal(7, shell.Count);
         var project = shell.Page[0];
         Assert.Equal("shop", project.Id);
@@ -204,7 +226,8 @@ public sealed class ProjectTests : IDisposable
     {
         api.Deny = deny;
         using var ui = Connect();
-        Click(ui, "nav-Projects");
+        ChooseSection(ui, Section.Projects);
+        Loaded(ui);
         ui.Click(ui.FindByText("shop"));
         Assert.Equal(3, api.Calls.Count);
         Capture(ui, "services");
@@ -232,11 +255,44 @@ public sealed class ProjectTests : IDisposable
         Assert.Equal("shop", Assert.Single(shell.Page).Id);
         Search(ui, "host:5353");
         Assert.Equal("infra", Assert.Single(shell.Page).Id);
-        Click(ui, "nav-Containers");
-        Click(ui, "nav-Projects");
+        ChooseSection(ui, Section.Containers);
+        Loaded(ui);
+        ChooseSection(ui, Section.Projects);
+        Loaded(ui);
         Assert.Null(shell.Data!.Scan);
         Assert.Equal(2, shell.Count);
         Assert.Equal(5, api.Calls.Count);
+    }
+
+    [Fact]
+    public void ProjectAssetsNavigateToFilteredInventoryAndBackToCompose()
+    {
+        using var ui = Connect();
+        ChooseSection(ui, Section.Projects);
+        Loaded(ui);
+        Click(ui, "project-assets");
+        ui.Click(ui.FindByText("demo"));
+        Click(ui, "project-resource");
+        Assert.Equal(Section.Networks, shell.Area);
+        Assert.Equal("legacy", shell.Query);
+        Assert.Equal("n2", Assert.Single(shell.Page).Id);
+        ui.Click("resource-name");
+        ui.Click("copy-resource-name");
+        Assert.Equal("legacy", ui.Platform.TestClipboard.Text);
+        Click(ui, "asset-project");
+        Assert.Equal(Section.Projects, shell.Area);
+        Assert.Equal("demo", shell.Query);
+        Assert.Equal(6, api.Calls.Count);
+        Click(ui, "project-assets");
+        Search(ui, "old-data");
+        ui.Click(ui.FindByText("archive"));
+        Click(ui, "project-resource");
+        Assert.Equal(Section.Volumes, shell.Area);
+        Assert.Equal("old-data", shell.Query);
+        ui.Click("resource-name");
+        ui.Click("copy-mount-point");
+        Assert.Equal("hidden", ui.Platform.TestClipboard.Text);
+        Assert.Equal(9, api.Calls.Count);
     }
 
     [Fact]
@@ -244,14 +300,22 @@ public sealed class ProjectTests : IDisposable
     {
         api.Extra = 12000;
         using var ui = Connect();
-        Click(ui, "nav-Projects");
+        ChooseSection(ui, Section.Projects);
+        Loaded(ui);
         ui.Window.Resize(new Size(820, 580), 1);
         ui.RunUntilIdle();
         ui.Click(ui.FindByText("shop"));
         Assert.InRange(ui.FindAll(n => n.TestIdentifier == "member").Count, 2, 40);
         var expected = shell.Selected!.Members![Inventory.PageSize];
+        var pager = ui.Find<PagerControlNode>();
+        Assert.Equal(3, pager.NumberOfPages);
+        ui.Click(pager.LastButton);
+        Assert.Equal(2, pager.SelectedPageIndex);
+        ui.Click(pager.FirstButton);
+        Assert.Equal(0, pager.SelectedPageIndex);
         ui.Click("members-next");
         ui.RunUntilIdle();
+        Assert.Equal(1, pager.SelectedPageIndex);
         Capture(ui, "narrow");
         ui.Click(ui.FindAll(n => n.TestIdentifier == "member")[0]);
         Loaded(ui);

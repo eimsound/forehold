@@ -83,7 +83,7 @@ public sealed partial class EngineUiTests
                 Assert.Single(shell.LogTabs);
                 Assert.Equal(1, created);
             }
-            if (stage == "closed") ui.Click("log-close");
+            if (stage == "closed") CloseTab(ui, ui.FindByTestId("log-tab"));
             else revoked.Cancel();
             ui.RunUntil(() => attempt.Disposed && shell.LogTabs.Length == 0);
             Assert.Equal(stage != "connecting", attempt.Closed);

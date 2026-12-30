@@ -65,7 +65,6 @@ public sealed partial class Interactions
         Assert.Empty(io.Watches);
         Assert.Equal(0, io.Reads);
         ui.Click("nav-Pod");
-        ui.Click("use-ns");
         Idle(ui, s);
         ui.RunUntilIdle();
         Assert.Equal(State.Ok, s.WatchState);
@@ -74,6 +73,303 @@ public sealed partial class Interactions
             (query.Operation, query.Namespace, query.Resource, query.WatchId, query.WatchCursor));
         Assert.Equal(TimeSpan.FromSeconds(30), s.InactiveWatchDelay);
         return ui;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NamespaceFeedStartsAtFirstUseAndSurvivesNavigation(bool pickerFirst)
+    {
+        using var session = new Session();
+        var io = Transport(session);
+        var listed = new TaskCompletionSource<Reply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        io.Respond = q => q.Resource == "namespaces" ? listed.Task : Task.FromResult(Rows());
+        using var ui = Mount(out var shell);
+        shell.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "demo");
+        ui.RunUntilIdle();
+        ui.Click("nav-Pod");
+        Idle(ui, shell);
+        Assert.Equal(1, io.Reads);
+        Assert.Null(shell.NamespaceResult);
+        ui.Click(pickerFirst ? "namespace" : "nav-Namespace");
+        Wait(ui, () => shell.NamespaceBusy);
+        if (pickerFirst)
+        {
+            ui.Expect("ns-loading").IsVisible();
+            Assert.Equal(ResourceType.Pods, shell.View!.Type);
+        }
+        var initial = Rows(new Row { Name = "demo", Uid = "a", Revision = "1" });
+        initial.WatchId = "namespaces";
+        listed.SetResult(initial);
+        Wait(ui, () => !shell.NamespaceBusy && !shell.Loading && !shell.Filtering && io.Watches.Count == 1);
+        Assert.Equal("namespaces", io.Watches.Single().Resource);
+        if (pickerFirst) ui.Press(Fuju.Key.Escape);
+        ui.Click("nav-overview");
+        ui.Click("workspace-open");
+        ui.RunUntilIdle();
+        Assert.False(shell.IsActiveWorkspace);
+        io.Send("2", new ResourceChange { Row = new Row { Name = "dev", Uid = "b", Revision = "2" } });
+        Wait(ui, () => shell.NamespaceResult?.Value?.Items.Length == 2);
+        ui.Click(ui.Within(shell.LiveWorkspaces.Single(w => w.IsActiveWorkspace)).FindByTestId("workspace-1"));
+        ui.Click(ui.Within(shell).FindByTestId("nav-Namespace"));
+        Idle(ui, shell);
+        Assert.Equal(2, shell.KPage.Length);
+        ui.Click(ui.Within(shell).FindByTestId("namespace"));
+        Wait(ui, () => shell.NamespaceMatches.Length == 2);
+        if (pickerFirst && Shots is { Length: > 0 } path)
+        {
+            Directory.CreateDirectory(path);
+            ui.RunAnimations();
+            Assert.Single(ui.Window.Popups).TestRenderer.Capture().Save(Path.Combine(path, "namespace-dropdown.png"));
+        }
+        ui.Type("namespace-input", "dev");
+        Wait(ui, () => shell.NamespaceMatches.Length == 1);
+        ui.RunAnimations();
+        if (pickerFirst) ui.Click("ns-dev");
+        else
+        {
+            var list = ui.FindByTestId<Fuju.ListViewNode<ResourceItem, string>>("namespace-list");
+            ui.Press(Fuju.Key.ArrowDown);
+            Assert.Equal("dev", Assert.Single(list.SelectedKeys));
+            ui.Press(Fuju.Key.ArrowUp);
+            Assert.Empty(list.SelectedKeys);
+            Assert.Equal("demo", shell.ScopeName);
+            ui.Press(Fuju.Key.ArrowDown);
+            ui.Press(Fuju.Key.Enter);
+        }
+        Assert.Equal("dev", shell.ScopeName);
+        Assert.Equal(2, io.Reads);
+        Assert.Single(io.Watches);
+        CloseTab(ui, ui.Within(shell).FindByTestId("workspace-1"));
+        Wait(ui, () => io.StopsWatching == 1);
+    }
+
+    static ResourceChange NamespaceChange(string name, string revision, bool deleted = false) =>
+        new() { Deleted = deleted, Row = new Row { Name = name, Uid = name, Revision = revision } };
+
+    UITest ObserveNamespaces(Session session, out Fixture io, out Shell shell, TestTime? time = null)
+    {
+        io = Transport(session);
+        io.Respond = _ =>
+        {
+            var page = Rows(NamespaceChange("alpha", "1").Row);
+            page.WatchId = "namespaces";
+            return Task.FromResult(page);
+        };
+        var ui = Mount(out shell);
+        shell.ActivateBrowser(new ClusterBrowser(io, default, null, time ?? TimeProvider.System), "demo");
+        ui.RunUntilIdle();
+        ui.Click("nav-Namespace");
+        Idle(ui, shell);
+        Assert.Equal(State.Ok, shell.WatchState);
+        return ui;
+    }
+
+    [Fact]
+    public void NamespaceWatchKeepsDetailsAcrossUnrelatedUpdatesEvenAfterExpiry()
+    {
+        using var session = new Session();
+        var time = new TestTime();
+        using var ui = ObserveNamespaces(session, out var io, out var shell, time);
+        ui.Click(ui.FindByText("alpha"));
+        var selected = shell.CurrentItem;
+        var selection = shell.KSelection;
+        var review = shell.View!.PendingAction = new object();
+        io.Send("2", NamespaceChange("beta", "2"));
+        Wait(ui, () => shell.KPage.Length == 2);
+        Assert.Same(selected, shell.CurrentItem);
+        Assert.Same(selection, shell.KSelection);
+        Assert.Same(review, shell.View.PendingAction);
+        ui.Click("reread");
+        Wait(ui, () => !shell.Inspecting);
+        var detail = shell.DetailResult!;
+        Assert.True(detail.IsCurrent);
+        ui.Click("k-expand");
+        ui.Click("related-Owners");
+        time.Ticks = 31;
+        shell.AgeVersion++;
+        io.Send("3", NamespaceChange("beta", "3", deleted: true));
+        Wait(ui, () => shell.KPage.Length == 1);
+        Assert.True(shell.Snapshot!.IsStale);
+        Assert.Same(detail, shell.DetailResult);
+        Assert.True(detail.IsCurrent);
+        Assert.Same(detail.Value, shell.CurrentItem);
+        Assert.True(shell.ExpandedObject);
+        Assert.Equal(SummaryTab.Owners, shell.SummarySection);
+        io.Send("4", NamespaceChange("alpha", "4"));
+        Wait(ui, () => shell.CurrentItem?.Revision == "4");
+        Assert.Null(shell.DetailResult);
+        Assert.True(shell.ExpandedObject);
+        io.Send("5", NamespaceChange("alpha", "5", deleted: true));
+        Wait(ui, () => shell.CurrentItem == null);
+        Assert.Empty(shell.KPage);
+        Assert.Equal(2, io.Reads);
+    }
+
+    [Theory]
+    [InlineData(State.Expired)]
+    [InlineData(State.Missing)]
+    public void NamespaceWatchRecoveryWaitsForVisibilityAndLimitsRelists(State failure)
+    {
+        using var session = new Session();
+        using var ui = ObserveNamespaces(session, out var io, out var shell);
+        ui.Click("workspace-open");
+        Assert.False(shell.IsActiveWorkspace);
+        io.Fail(failure);
+        Wait(ui, () => shell.WatchState == failure);
+        Assert.False(shell.Snapshot!.IsCurrent);
+        var delay = Task.Delay(1200);
+        Wait(ui, () => delay.IsCompleted);
+        Assert.Equal(1, io.Reads);
+        ui.Click(ui.Within(shell.LiveWorkspaces.Single(w => w.IsActiveWorkspace)).FindByTestId("workspace-1"));
+        if (failure == State.Expired)
+        {
+            Wait(ui, () => io.Watches.Count == 2 && shell.WatchState == State.Ok);
+            Idle(ui, shell);
+            Assert.True(shell.Snapshot!.IsCurrent);
+            io.Fail(failure);
+            Wait(ui, () => shell.WatchState == failure);
+        }
+        var count = failure == State.Expired ? 2 : 1;
+        shell.AgeVersion++;
+        delay = Task.Delay(1200);
+        Wait(ui, () => delay.IsCompleted);
+        Assert.Equal(count, io.Reads);
+        Assert.Equal(count, io.StopsWatching);
+        ui.Click("k-refresh");
+        Idle(ui, shell);
+        Assert.Equal(State.Ok, shell.WatchState);
+        Assert.True(shell.View!.IsCurrent);
+        Assert.True(shell.Snapshot!.IsCurrent);
+        Assert.Equal(count + 1, io.Watches.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NamespacePickerDropsEmptyMatchesWhenWatchGoesMissing(bool existingBanner)
+    {
+        using var session = new Session();
+        using var ui = ObserveNamespaces(session, out var io, out var shell);
+        ui.Click("namespace");
+        Wait(ui, () => shell.NamespaceMatches.Length == 1);
+        ui.Type("namespace-input", "absent");
+        Wait(ui, () => shell.NamespaceMatches.Length == 0);
+        ui.ExpectText(UiText.Words.NoNamespaceMatches).IsVisible();
+        if (existingBanner)
+        {
+            shell.NamespaceError = UiText.Words.PermissionDenied;
+            ui.RunUntilIdle();
+            ui.ExpectText(Expected("Live updates unavailable", "实时更新不可用")).IsVisible();
+        }
+
+        io.Fail(State.Missing);
+        Wait(ui, () => shell.WatchState == State.Missing);
+        ui.ExpectText(UiText.Words.NoNamespaceMatches).IsAbsent();
+        ui.ExpectText(Expected("Live updates unavailable", "实时更新不可用")).IsAbsent();
+        ui.ExpectText(UiText.Words.TargetChanged(UiText.Words.StateMissing) + " · " +
+            UiText.Words.ManualNamespaceHint).IsVisible();
+    }
+
+    [Fact]
+    public void NamespaceHiddenRefreshPublishesDenialWithoutReplacingRows()
+    {
+        using var session = new Session();
+        using var ui = ObserveNamespaces(session, out var io, out var shell);
+        var rows = shell.KPage;
+        var page = shell.Snapshot!.Value;
+        ui.Click(ui.FindByText("alpha"));
+        ui.Click("workspace-open");
+        Assert.False(shell.IsActiveWorkspace);
+        io.Fail(State.Expired);
+        Wait(ui, () => shell.WatchState == State.Expired);
+        var respond = io.Respond;
+        using var scope = new Fuju.Scope();
+        io.Respond = _ => Task.FromResult(new Reply { State = State.Denied });
+        ui.Await(scope.Run(shell.RefreshNamespaces));
+        Assert.True(shell.Snapshot.IsCurrent);
+        Assert.Equal(State.Denied, shell.Snapshot.State);
+        Assert.Same(page, shell.Snapshot.Value);
+        Assert.Same(rows, shell.KPage);
+        Assert.Null(shell.WatchState);
+        Assert.Equal(UiText.Words.PermissionDenied, shell.Error);
+
+        io.Respond = respond;
+        ui.Await(scope.Run(shell.RefreshNamespaces));
+        Assert.Equal(State.Ok, shell.WatchState);
+        Assert.Empty(shell.Error);
+        Assert.Same(Assert.Single(shell.KPage), shell.CurrentItem);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void NamespaceWatchMissingClearsOnlyNamespaceDetailsAndRestoresSelection(bool namespaces, bool pickerOpen)
+    {
+        using var session = new Session();
+        using var ui = ObserveNamespaces(session, out var io, out var shell);
+        if (!namespaces)
+        {
+            io.Respond = _ => Task.FromResult(Rows(Delta("alpha", "1").Row));
+            ui.Click("nav-Pod");
+            Idle(ui, shell);
+        }
+        ui.Click(ui.FindByText("alpha"));
+        ui.Click("reread");
+        Wait(ui, () => !shell.Inspecting);
+        var detail = shell.DetailResult!;
+        Assert.True(detail.IsCurrent);
+        var review = shell.View!.PendingAction = new object();
+        if (pickerOpen)
+        {
+            ui.Click("namespace");
+            Wait(ui, () => shell.NamespaceMatches.Length == 1);
+        }
+        io.Fail(State.Missing);
+        Wait(ui, () => shell.NamespaceError != "");
+        if (!namespaces)
+        {
+            Assert.True(detail.IsCurrent);
+            Assert.Same(detail, shell.DetailResult);
+            Assert.Same(detail.Value, shell.CurrentItem);
+            Assert.Same(review, shell.View.PendingAction);
+            return;
+        }
+        Assert.Null(shell.CurrentItem);
+        Assert.Empty(shell.KSelection);
+        Assert.Null(shell.DetailResult);
+        Assert.False(detail.IsCurrent);
+        Assert.Null(shell.View.PendingAction);
+        ui.Click(pickerOpen ? "read-ns" : "namespace");
+        Wait(ui, () => !shell.NamespaceBusy);
+        Idle(ui, shell);
+        Assert.Equal(State.Ok, shell.WatchState);
+        Assert.Same(Assert.Single(shell.KPage), shell.CurrentItem);
+        Assert.Same(shell.CurrentItem, Assert.Single(shell.KSelection));
+        Assert.Null(shell.DetailResult);
+        Assert.Null(shell.View.PendingAction);
+    }
+
+    [Fact]
+    public void NamespacePickerReportsFailedRefreshInsteadOfEmptyCurrentList()
+    {
+        using var session = new Session();
+        using var ui = ObserveNamespaces(session, out var io, out var shell);
+        ui.Click("nav-overview");
+        ui.Click("namespace");
+        Wait(ui, () => shell.NamespaceMatches.Length == 1);
+        io.Fail(State.Denied);
+        Wait(ui, () => shell.NamespaceError != "");
+        ui.ExpectText(Expected("Live updates unavailable", "实时更新不可用")).IsVisible();
+        io.Respond = _ => throw new IOException();
+        ui.Click("read-ns");
+        Wait(ui, () => !shell.NamespaceBusy);
+        Assert.False(shell.NamespaceResult!.IsCurrent);
+        Assert.Empty(shell.NamespaceMatches);
+        ui.ExpectText(UiText.Words.NamespaceReadFailed + " · " + UiText.Words.ManualNamespaceHint).IsVisible();
+        ui.ExpectText(Expected("Live updates unavailable", "实时更新不可用")).IsAbsent();
+        ui.ExpectText(UiText.Words.NoNamespaceMatches).IsAbsent();
     }
 
     [Fact]
@@ -99,8 +395,10 @@ public sealed partial class Interactions
         Assert.Equal(page.AttemptedAt, s.Snapshot!.AttemptedAt);
         io.Send("bookmark");
         Wait(ui, () => s.Snapshot.Value!.Cursor == "bookmark");
+        ui.Click("k-expand");
         io.Send("next", Delta("a", "4"), Delta("b", "5", deleted: true));
         Wait(ui, () => s.CurrentItem?.Revision == "4");
+        Assert.True(s.ExpandedObject);
         Assert.Equal(["a", "c"], s.KPage.Select(r => r.Name));
         Assert.Throws<InvalidOperationException>(() => s.View.RequireCurrent(picked!));
         time.Ticks = 31;
@@ -162,6 +460,39 @@ public sealed partial class Interactions
     }
 
     [Fact]
+    public void LabelAndIssueFiltersFollowWatchChangesWithoutRelisting()
+    {
+        using var session = new Session();
+        using var ui = ObservePods(session, out var io, out var shell);
+        var first = Delta("a", "2");
+        var second = Delta("b", "2");
+        first.Row.Phase = "Failed";
+        first.Row.Labels["app"] = "api";
+        second.Row.Labels["app"] = "api-v2";
+        io.Send("2", first, second);
+        Wait(ui, () => shell.Snapshot?.Value?.Issues == 1);
+        ui.Type("k-filter", "app=api");
+        Idle(ui, shell);
+        Assert.Equal("a", Assert.Single(shell.KPage).Name);
+        ui.Click("k-issues");
+        Idle(ui, shell);
+        Assert.True(shell.IssuesOnly);
+        Assert.Equal("a", Assert.Single(shell.KPage).Name);
+        var recovered = Delta("a", "3");
+        recovered.Row.Labels["app"] = "api";
+        io.Send("3", recovered);
+        Wait(ui, () => shell.Count == 0);
+        var failed = Delta("b", "3");
+        failed.Row.Labels["app"] = "api";
+        failed.Row.Phase = "Failed";
+        io.Send("4", failed);
+        Wait(ui, () => shell.Count == 1);
+        Assert.Equal("b", Assert.Single(shell.KPage).Name);
+        Assert.Single(io.Watches);
+        Assert.Equal(1, io.Reads);
+    }
+
+    [Fact]
     public void WatchFiltersChangedPodsByDisplayedPhaseWithoutRelisting()
     {
         using var session = new Session();
@@ -192,7 +523,6 @@ public sealed partial class Interactions
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
         ui.Click("nav-Pod");
-        ui.Click("use-ns");
         Idle(ui, s);
         ui.Click(ui.FindByText(Expected("Status", "状态")));
         Wait(ui, () => !s.Filtering);
@@ -224,14 +554,14 @@ public sealed partial class Interactions
         Assert.Equal(0, io.StopsWatching);
         io.Send("in-background", Delta("c", "3"));
         Wait(ui, () => s.KPage.Length == 3);
-        ui.Click("workspace-1");
+        ui.Click(ui.Within(s.LiveWorkspaces.Single(w => w.IsActiveWorkspace)).FindByTestId("workspace-1"));
         ui.RunUntilIdle();
         Assert.Single(io.Watches);
         s.InactiveWatchDelay = TimeSpan.FromMilliseconds(60);
-        ui.Click("workspace-2");
+        ui.Click(ui.Within(s).FindByTestId("workspace-2"));
         Wait(ui, () => io.StopsWatching == 1);
         Assert.Single(io.Watches);
-        ui.Click("workspace-1");
+        ui.Click(ui.Within(s.LiveWorkspaces.Single(w => w.IsActiveWorkspace)).FindByTestId("workspace-1"));
         Wait(ui, () => io.Watches.Count == 2);
         Assert.Equal("in-background", io.Watches[1].WatchCursor);
         Assert.Equal(1, io.Reads);
@@ -240,7 +570,7 @@ public sealed partial class Interactions
         Assert.Equal("deployments", io.Watches[2].Resource);
         Assert.Equal("", io.Watches[2].WatchCursor);
         Assert.Equal(2, io.Reads);
-        ui.Click("workspace-close-1");
+        CloseTab(ui, ui.Within(s).FindByTestId("workspace-1"));
         Wait(ui, () => io.StopsWatching == 3);
     }
 
@@ -259,7 +589,6 @@ public sealed partial class Interactions
         s.ActivateBrowser(new ClusterBrowser(a, default, null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
         ui.Click("nav-Pod");
-        ui.Click("use-ns");
         Idle(ui, s);
         ui.Click(ui.FindByText("a"));
         a.Send("resume-here");
@@ -269,10 +598,10 @@ public sealed partial class Interactions
         var next = s.LiveWorkspaces.Single(x => x.IsActiveWorkspace);
         Assert.Equal(0, b.Reads);
         Assert.Null(next.Browser);
+        Wait(ui, () => !next.Connecting);
         next.ActivateBrowser(new ClusterBrowser(b, default, null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
         ui.Click(ui.Within(next).FindByTestId("nav-Pod"));
-        ui.Click(ui.Within(next).FindByTestId("use-ns"));
         Idle(ui, next);
         Wait(ui, () => a.StopsWatching == 1);
         Assert.Equal("b", Assert.Single(next.KPage).Name);

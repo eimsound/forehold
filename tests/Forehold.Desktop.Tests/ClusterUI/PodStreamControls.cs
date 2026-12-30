@@ -13,8 +13,8 @@ public sealed partial class Interactions
         Files.Change(null, api.Profile);
         var ui = Mount(out shell);
         var s = shell;
-        Assert.Empty(api.Requests);
-        ui.Click("connect");
+        Assert.Null(s.View);
+        ui.Click("nav-Pod");
         Wait(ui, () => !s.Connecting && !s.Loading && !s.Filtering && api.Watching == 1);
         Assert.True(s.Browser!.Direct);
         Assert.Equal(ResourceType.Pods, s.View!.Type);
@@ -56,7 +56,8 @@ public sealed partial class Interactions
     {
         if (terminal) ui.Click(ui.FindByText(Expected("Run", "运行")));
         else ui.Click("log-live");
-        ui.RunAnimations();
+        // A connecting stream has an indeterminate progress ring, even while the fixture holds its reply.
+        ui.RunUntilIdle();
     }
 
     [Theory]
@@ -93,7 +94,6 @@ public sealed partial class Interactions
         using var ui = Streams(api, out var shell);
         var browser = shell.Browser;
         ui.Click("namespace");
-        ui.Click("read-ns");
         Wait(ui, () => !shell.NamespaceBusy);
         Assert.Equal(Clusters.State.Denied, shell.NamespaceResult!.State);
         ui.Fill("namespace-input", "other");
@@ -172,7 +172,7 @@ public sealed partial class Interactions
         Assert.Single(s.LogTabs);
         Assert.Single(api.Requests, r => r.Contains("/exec?"));
         var lease = s.Browser!.Lease;
-        ui.Click("workspace-close-1");
+        RetireOnlyWorkspace(ui);
         Wait(ui, () => api.Closed);
         Assert.True(lease.Lifetime.IsCancellationRequested);
         Assert.Empty(s.LogTabs);
@@ -336,7 +336,7 @@ public sealed partial class Interactions
         api.Hold = true;
         ConfirmPod(ui, terminal);
         Wait(ui, () => Preflights() > reads);
-        ui.Click("log-close");
+        CloseTab(ui, ui.FindByTestId("log-tab"));
         Wait(ui, () => api.Closed);
         Assert.Empty(s.LogTabs);
         Assert.DoesNotContain(api.Requests, r => r.Contains("follow=true") || r.Contains("/exec?"));
@@ -357,8 +357,9 @@ public sealed partial class Interactions
         ui.RunUntilIdle();
         var other = owner.LiveWorkspaces.Single(s => s.IsActiveWorkspace);
         Assert.NotSame(owner, other);
-        Assert.Null(other.Browser);
-        Assert.Null(other.Review);
+        Wait(ui, () => other.View != null && !other.Loading && api.Watching == 2);
+        Assert.NotSame(owner.Browser, other.Browser);
+        Assert.Equal(ResourceType.Pods, other.View!.Type);
         Assert.Empty(other.LogTabs);
         Assert.False(owner.CanReviewLive(tab));
         ui.Press('s');
@@ -369,7 +370,7 @@ public sealed partial class Interactions
         ui.RunUntilIdle();
         Assert.True(owner.CanReviewLive(tab));
         Assert.Same(tab, owner.ActiveLog);
-        Assert.Equal(reads, api.Requests.Count);
+        Assert.Equal(reads + 2, api.Requests.Count);
         Assert.True(ui.Await(owner.CloseAsync()));
     }
 }

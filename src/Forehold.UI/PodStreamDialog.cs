@@ -15,24 +15,23 @@ internal sealed partial class Shell
         return modal.Result;
     }
 
-    sealed class PodStreamDialog(ContentDialog dialog, CancellationToken token) : Component
+    sealed class PodStreamDialog(ContentDialog dialog, CancellationToken token) : ModalDialog
     {
         readonly TaskCompletionSource<ContentDialogResult> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         CancellationTokenRegistration revoked;
         internal Task<ContentDialogResult> Result => completion.Task;
         ContentDialogResult result = ContentDialogResult.None;
 
-        protected override void OnUnmount()
+        protected override void OnRelease()
         {
             revoked.Unregister();
             completion.TrySetResult(result);
-            base.OnUnmount();
         }
 
         protected override Node Build()
         {
             var window = AppWindow.Of(this);
-            void Close() => WindowHost?.RemoveOverlay(this);
+            void Close() => CloseOverlay();
             bool Ready() => !token.IsCancellationRequested && dialog.IsPrimaryButtonEnabled?.Invoke() == true;
             void Accept()
             {
@@ -40,18 +39,17 @@ internal sealed partial class Shell
                 result = ContentDialogResult.Primary;
                 Close();
             }
-            revoked = token.Register(() => window.Post(Close));
+            revoked = token.Register(() => window.Post(() => WindowHost?.RemoveOverlay(this)));
             var cancel = Button(dialog.CloseButtonText!, Close).Grow();
             window.Post(() => { if (cancel.IsMounted) cancel.Focus(); });
-            return Column(Column(
-                Text(dialog.Title!).FontSize(20).FontWeight(600),
-                ScrollView(dialog.Content!()).MaxHeight(() => window.Size.Height * .7f),
+            return DialogSurface(Column(
+                ScrollView(Column(Text(dialog.Title!).FontSize(20).FontWeight(600).MaxLines(2),
+                        dialog.Content!()).Padding(24).Gap(12).AlignItems(Align.Stretch))
+                    .AlignSelf(Align.Stretch).Style(ContentDialogStyles.ContentArea).MaxHeight(() => Math.Max(120, window.Size.Height - 122)),
                 HRule(),
-                Row(AccentButton(dialog.PrimaryButtonText!, Accept).Enabled(Ready).Grow(), cancel).Gap(10))
-                .Width(() => Math.Min(540, window.Size.Width * .95f))
-                .Gap(16).Padding(22).Background(Paper).CornerRadius(9))
-                .AlignItems(Align.Center).Justify(Justify.Center).Background(Color.Hex(0x000000).WithAlpha(.4f))
-                .FocusScope(contain: true).AccessibleName(dialog.Title!)
+                Row(AccentButton(dialog.PrimaryButtonText!, Accept).Enabled(Ready).Grow(), cancel).Gap(8).Padding(24))
+                .Width(() => Math.Min(548, window.Size.Width * .95f)).Style(ContentDialogStyles.Card))
+                .AccessibleName(dialog.Title!)
                 .Semantics(s => s.Role(SemanticRole.Dialog).Modal()).Shortcut(new(Key.Escape), Close);
         }
     }

@@ -33,6 +33,7 @@ public sealed partial class Interactions
         Assert.Same(ui.FindByTestId(confirm), Assert.Single(ui.Within(callout).FindAllByRole(SemanticRole.Button)));
         ui.Expect(confirm).IsEnabled().HasText(Expected("Confirm", "确认"));
         ui.Expect(confirm + "-question").IsFocused().HasText(question);
+        ui.RunAnimations();
         var popup = Assert.Single(ui.Window.Popups);
         Assert.Equal(PopupSide.Above, popup.Placement.Side);
         var button = UITest.BoundsOf(ui.FindByTestId(anchor));
@@ -70,6 +71,27 @@ public sealed partial class Interactions
                 window.Bytes[dst + c] = (byte)(image.Bytes[src + c] + window.Bytes[dst + c] * (255 - image.Bytes[src + 3]) / 255);
         }
         window.Save(Path.Combine(path, $"cluster-{name}.png"));
+    }
+
+    [Fact]
+    public void WorkloadCreateClusterScopedNodeWithSelectedNamespace()
+    {
+        using var session = new Session();
+        using var ui = MountNode(session, out var io, out var shell);
+        var dialog = AllowWorkload(ui, shell, "Create");
+        Assert.DoesNotContain("namespace:", dialog.Draft!.Text);
+        ui.Expect("workload-status").HasText("");
+        ui.Expect("workload-file").IsEnabled();
+        ui.Expect("workload-preview").IsEnabled();
+        ui.Click("workload-preview");
+        Wait(ui, () => !dialog.Busy);
+        ui.Expect("workload-status").HasText(Expected("Dry run passed.", "预演通过。"));
+        Assert.Empty(io.Submitted);
+        OpenCreate(ui, dialog);
+        ui.Click("workload-confirm");
+        Wait(ui, () => !shell.Saving);
+        Assert.Equal(WorkloadAction.Create, Assert.Single(io.Submitted));
+        Assert.Contains("Node example-node ·", shell.Notice);
     }
 
     [Theory]
@@ -236,7 +258,6 @@ public sealed partial class Interactions
         s.ActivateBrowser(browser, "demo");
         ui.RunUntilIdle();
         ui.Click("nav-Deployment");
-        ui.Click("use-ns");
         Idle(ui, s);
         ui.Click("workload-Create");
         return ui.Find<Shell.WorkloadDialog>();
@@ -249,6 +270,7 @@ public sealed partial class Interactions
     [InlineData("target")]
     [InlineData("grant")]
     [InlineData("session")]
+    [InlineData("scope")]
     public void WorkloadCreateDismissalKeepsEdits(string reason)
     {
         using var session = new Session();
@@ -270,17 +292,28 @@ public sealed partial class Interactions
             case "escape": ui.Press(Key.Escape); break;
             case "outside": ui.Window.Click(UITest.CenterOf(ui.FindByTestId("workload-code"))); break;
             case "target": s.Target = null; break;
+            case "scope": s.ScopeName = "other"; break;
             case "grant": s.Browser = new ClusterBrowser(io, default, null, TimeProvider.System); break;
             case "session": session.Invalidate(io.Lease); break;
         }
-        Wait(ui, () => ui.Window.Popups.Count == 0);
+        // A dismissed flyout must leave input and accessibility immediately.
+        // Its native window survives until Fuju's exit animation has finished.
+        Wait(ui, () => ui.Host.OpenPopupHosts.Count == 0);
         ui.Expect("workload-confirm").IsAbsent();
+        ui.RunAnimations();
+        Assert.Empty(ui.Window.Popups);
         Assert.Same(dialog, ui.Find<Shell.WorkloadDialog>());
         Assert.Equal(edited, draft.Text);
         Assert.Equal(0, io.Checks);
         Assert.Equal(0, io.Discards);
         Assert.Equal(0, io.Confirms);
-        if (reason is "target" or "grant" or "session") ui.Expect("workload-create").IsDisabled();
+        if (reason == "scope")
+        {
+            ui.Expect("workload-status").HasText(UiText.Words.ListExpired);
+            ui.Expect("workload-preview").IsDisabled();
+            ui.Expect("workload-file").IsDisabled();
+        }
+        if (reason is "target" or "grant" or "session" or "scope") ui.Expect("workload-create").IsDisabled();
         else if (reason != "edit") ui.Expect("workload-create").IsFocused();
     }
 

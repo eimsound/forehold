@@ -9,6 +9,41 @@ namespace Forehold.Desktop.Tests.ClusterUI;
 public sealed partial class Interactions
 {
     [Fact]
+    public void OverviewRefreshAndIssueDrilldownPreserveHistoryAndDetails()
+    {
+        using var session = new Session();
+        var io = Transport(session);
+        io.Respond = r => Task.FromResult(Data(r));
+        using var ui = Mount(out var s);
+        s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "demo");
+        ui.RunUntilIdle();
+        ui.Click("overview-refresh");
+        Wait(ui, () => s.OverviewBusy == null && s.Readings.Count == 3);
+        Assert.Equal(3, io.Reads);
+        ui.Click("overview-pods");
+        Idle(ui, s);
+        Assert.True(s.IssuesOnly);
+        Assert.Equal("broken", Assert.Single(s.KPage).Name);
+        ui.Click(ui.FindByText("broken"));
+        ui.Click("related-Events");
+        ui.Click("k-expand");
+        ui.Expect("k-table").IsAbsent();
+        Assert.Equal(SummaryTab.Events, s.SummarySection);
+        ui.Click("k-restore");
+        ui.Expect("k-table").IsVisible();
+        Assert.Equal("broken", s.CurrentItem!.Uid);
+        ui.Click("nav-Deployment");
+        Idle(ui, s);
+        Assert.False(s.IssuesOnly);
+        ui.Click("back");
+        Idle(ui, s);
+        Assert.True(s.IssuesOnly);
+        Assert.Equal("broken", Assert.Single(s.KPage).Name);
+        Assert.Equal("broken", s.CurrentItem!.Uid);
+        Assert.Equal(SummaryTab.Events, s.SummarySection);
+    }
+
+    [Fact]
     public void OverviewUsesWholeCachedPageAndJumpsByUid()
     {
         using var session = new Session();
@@ -20,8 +55,6 @@ public sealed partial class Interactions
         ui.Click("overview-identity");
         ui.Click("overview-identity");
         ui.Click("nav-Pod");
-        Assert.Equal(0, io.Reads);
-        ui.Click("use-ns");
         Idle(ui, s);
         ui.Type("k-filter", "front");
         Idle(ui, s);
@@ -68,7 +101,7 @@ public sealed partial class Interactions
         ui.Click("all-ns");
         ui.RunUntilIdle();
         Assert.True(s.ReadOverview(ResourceType.Pods).IsCompletedSuccessfully);
-        Assert.Equal(0, io.Reads);
+        Assert.Equal(1, io.Reads);
         ui.Click("namespace");
         ui.Type("namespace-input", "demo");
         ui.Click("use-ns");
@@ -83,7 +116,7 @@ public sealed partial class Interactions
             (sent.Operation, sent.Scope, sent.Namespace, sent.Resource));
         pending.SetResult(Data(sent));
         Wait(ui, () => s.OverviewBusy == null);
-        Assert.Equal(1, io.Reads);
+        Assert.Equal(2, io.Reads);
         var first = s.Readings[ResourceType.Pods];
         Assert.False(first.Expired());
         var warning = Item("warn");
@@ -96,7 +129,7 @@ public sealed partial class Interactions
         Wait(ui, () => s.OverviewBusy == null);
         ui.Click("overview-read-Deployment");
         Wait(ui, () => s.OverviewBusy == null);
-        Assert.Equal(3, io.Reads);
+        Assert.Equal(4, io.Reads);
         Assert.Equal(7, Assert.Single(s.Readings[RelatedReads.TypeFor(Relation.Events)].Summary!.Examples).Count);
         Shot(ui, "overview-loaded");
         io.Respond = _ => Task.FromResult(new Reply { State = State.Denied });
@@ -107,19 +140,19 @@ public sealed partial class Interactions
         Assert.True(denied.Expired());
         Assert.Same(first.Summary, denied.Summary);
         ui.ExpectText(UiText.Words.PermissionDenied).IsVisible();
-        Assert.Equal(4, io.Reads);
+        Assert.Equal(5, io.Reads);
         clock.Ticks = 31;
         Assert.True(first.Expired());
         s.AgeVersion++;
         ui.Window.Resize(new Fuju.Size(800, 560), 1);
         ui.RunUntilIdle();
         Shot(ui, "overview-stale");
-        Assert.Equal(4, io.Reads);
+        Assert.Equal(5, io.Reads);
         io.Respond = _ => Task.FromResult(new Reply { State = State.Unauthorized });
         ui.Click("overview-read-Deployment");
         Wait(ui, () => s.Browser == null);
         Assert.Empty(s.Readings);
-        Assert.Equal(5, io.Reads);
+        Assert.Equal(6, io.Reads);
     }
 
     [Fact]
@@ -130,8 +163,6 @@ public sealed partial class Interactions
         using var ui = Mount(out var s);
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
-        ui.Click("namespace");
-        ui.Click("use-ns");
         io.Respond = _ => Task.FromResult(Rows(Enumerable.Range(0, 32768).Select(i =>
             new Row
             {
@@ -155,7 +186,7 @@ public sealed partial class Interactions
         ui.Click("nav-Deployment");
         Idle(ui, s);
         Assert.Empty(s.Readings);
-        Assert.Equal(3, io.Reads);
+        Assert.Equal(4, io.Reads);
         Assert.Null(s.OverviewBusy);
     }
 
@@ -170,7 +201,6 @@ public sealed partial class Interactions
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "");
         ui.RunUntilIdle();
         ui.Click("namespace");
-        ui.Click("read-ns");
         Wait(ui, () => s.NamespaceMatches.Length == 2);
         ui.Type("namespace-input", Expected("Terminating", "终止中"));
         Wait(ui, () => s.NamespaceMatches.Length == 1);
@@ -193,7 +223,6 @@ public sealed partial class Interactions
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
         ui.Click("namespace");
-        ui.Click("read-ns");
         Wait(ui, () => !s.NamespaceBusy);
         ui.Click("use-ns");
         ui.RunUntilIdle();

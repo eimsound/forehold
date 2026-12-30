@@ -86,8 +86,7 @@ public sealed partial class EngineUiTests
 
     static void OpenReviewed(UITest ui, Shell shell, SocketFixture server)
     {
-        Assert.Empty(server.Requests);
-        ui.Click("remote-authorize");
+        ViewContainers(ui, shell);
         ui.RunUntil(() => shell.Page.Length == 1 || shell.Error != "");
         ui.RunUntilIdle();
         Assert.Empty(shell.Error);
@@ -99,26 +98,28 @@ public sealed partial class EngineUiTests
     void ExerciseTransport(Profile profile, SocketFixture server, string transport, string peer)
     {
         Files.Change(null, profile);
-        using var ui = Mount(out var shell);
-        ui.Window.Resize(new Size(800, 560), 1);
-        ui.RunUntilIdle();
-        var review = Assert.IsType<EngineReview>(shell.PendingEngineReview);
+        var review = new EngineReview(profile);
         var podman = review.Kind == Forehold.Runtime.EngineKind.Podman;
-        ui.Expect("engine-caption").HasText($"{review.Kind} · {transport}");
-        if (transport == "SSH")
+        void Configure(EngineReview target)
         {
+            if (transport != "SSH") return;
             // Use the application's loopback-only test hook. Never consult personal SSH credentials.
             typeof(EngineReview).GetProperty("LoopbackSshFiles", BindingFlags.NonPublic | BindingFlags.Instance)!
-                .SetValue(review, (Path.Combine(root.FullName, "known"), podman ? null : Path.Combine(root.FullName, "client")));
+                .SetValue(target, (Path.Combine(root.FullName, "known"), podman ? null : Path.Combine(root.FullName, "client")));
         }
-        else Capture(ui, "transport-connect");
+        var shell = new Shell(Files, null, null, Language) { ConfigureEngineFixture = Configure };
+        using var ui = UITest.Mount(new Window("Fixture", new Size(800, 560), () => shell));
+        ui.RunUntil(() => shell.Ready);
         OpenReviewed(ui, shell, server);
+        ui.Expect("engine-caption").HasText($"{review.Kind} · {transport}");
+        Assert.False(ui.FindByTestId<TextNode>("engine-caption").IsTrimmed);
         var reader = shell.Engine!;
         var pin = reader.OperationFingerprint();
         Assert.Contains(peer, pin);
         Assert.Equal(podman ? 2 : 3, server.Requests.Count);
         Assert.Empty(server.Writes);
         ui.Click("open-log");
+        ui.RunUntil(() => shell.ActiveLog is { } tab && !tab.Busy.Value);
         WaitFor(ui, "log-live");
         var prefix = podman ? "/v5.0.0/libpod" : "/v1.45";
         ConfirmReviewedStreams(ui, shell, server, $"{prefix}/containers/{SocketFixture.Id}", capture: transport == "mTLS");
@@ -134,8 +135,8 @@ public sealed partial class EngineUiTests
         if (transport == "mTLS") Capture(ui, "transport-confirm");
         Assert.DoesNotContain(server.Writes, r => r.Contains("/stop?"));
         ui.Click("write-confirm");
+        ui.RunUntil(() => !shell.EngineSubmitting && !shell.Loading && !shell.Filtering);
         WaitFor(ui, "write-result");
-        ui.RunUntil(() => !shell.EngineSubmitting && !shell.Filtering);
         Assert.Single(server.Writes, r => r.EndsWith(podman ? "/stop?timeout=10" : "/stop?t=10"));
         Assert.Equal("exited", Assert.Single(shell.Page).Container!.State);
         Assert.Same(reader, shell.Engine);
@@ -206,8 +207,8 @@ public sealed partial class EngineUiTests
             Files.Change(null, profile);
             using var ui = Mount(out var shell);
             ui.Expect("engine-caption").HasText($"Docker · {UiText.Words.Unsupported}");
-            Assert.False(ui.FindByTestId("remote-authorize").IsEffectivelyEnabled);
-            ui.Click("remote-authorize");
+            ui.Click("retry-connection");
+            Assert.Equal(UiText.Words.Unsupported, shell.Error);
             Assert.Null(shell.Engine);
             Assert.False(shell.Connecting);
             return;

@@ -2,7 +2,7 @@
   <PropertyGroup>
     <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
   </PropertyGroup>
-  <Import Project="Sdk.props" Sdk="Fuju.Sdk" Version="0.1.0-preview.36" />
+  <Import Project="Sdk.props" Sdk="Fuju.Sdk" Version="0.1.0-preview.38" />
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
@@ -20,5 +20,5 @@
     <FujuStrings Include="Strings/*.json" ClassName="Forehold.Desktop.WebMessages" Component="Web" DefaultLanguage="en" />
     <EmbeddedResource Include="$(ForeholdIcon)" LogicalName="forehold.png" />
   </ItemGroup>
-  <Import Project="Sdk.targets" Sdk="Fuju.Sdk" Version="0.1.0-preview.36" />
+  <Import Project="Sdk.targets" Sdk="Fuju.Sdk" Version="0.1.0-preview.38" />
 </Project>

@@ -109,10 +109,10 @@ internal sealed partial class Shell
             if (on) chosen.Add(name); else chosen.Remove(name);
             CheckedCount = chosen.Count;
         }
-        return Row(CheckBox("", SelectedContext, Toggle).Width(26).AccessibleName(SafeText(name) ? name : Words.InvalidContext).TestId("candidate-check"),
-            Hit(Column(Title(SafeText(name) ? name : Words.InvalidContext),
-                Caption(SupportedContext(c) ? $"{c.Cluster}   ·   {c.User}   ·   {c.Namespace}" : Words.UnsupportedConfiguration))
-                .Gap(3).Grow(), () => Toggle(!SelectedContext())),
+        var label = SafeText(name) ? name : Words.InvalidContext;
+        return Row(CheckBox(Slot(() => Column(Title(label),
+                    Caption(SupportedContext(c) ? $"{c.Cluster}   ·   {c.User}   ·   {c.Namespace}" : Words.UnsupportedConfiguration))
+                    .Gap(3), label), SelectedContext, Toggle).Grow().TestId("candidate-check"),
             Caption(SupportedContext(c) ? c.Server : "").Grow(), Caption(row.Issue))
             .Enabled(row.Issue == "").Height(58).Gap(10).Padding(12, 0).AlignItems(Align.Center)
             .Background(() => SelectedContext() ? Tint : ClearFill).CornerRadius(5);

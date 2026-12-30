@@ -44,7 +44,7 @@ internal sealed partial class Shell
         void ClearReference()
         {
             Pinned = null;
-            dialog?.Close();
+            if (dialog != null) WindowHost?.RemoveOverlay(dialog);
         }
 
         protected override void OnUnmount()
@@ -67,7 +67,7 @@ internal sealed partial class Shell
         }
     }
 
-    internal sealed partial class CheckDialog(CheckEntry owner, Shell shell, SessionLease lease, ResourceRow project) : Component
+    internal sealed partial class CheckDialog(CheckEntry owner, Shell shell, SessionLease lease, ResourceRow project) : ModalDialog
     {
         [State] internal partial bool Busy { get; set; }
         [State] internal partial string Status { get; set; } = "";
@@ -78,9 +78,13 @@ internal sealed partial class Shell
         [State] private partial bool Dirty { get; set; }
         string source = "";
 
-        bool Current => IsMounted && owner.Current;
+        bool Current => !Released && IsMounted && owner.Current;
 
-        internal void Close() => WindowHost?.RemoveOverlay(this);
+        void Close()
+        {
+            if (Busy) WindowHost?.RemoveOverlay(this);
+            else CloseOverlay();
+        }
 
         void RequestClose()
         {
@@ -88,15 +92,19 @@ internal sealed partial class Shell
             else Close();
         }
 
-        protected override void OnUnmount()
+        protected override void OnRelease()
         {
             if (Draft != null) Draft.TextChanged -= Changed;
+            owner.Closed();
+        }
+
+        protected override void OnUnmount()
+        {
+            base.OnUnmount();
             source = "";
             Draft = null;
             SelectedFile = null;
             Result = null;
-            owner.Closed();
-            base.OnUnmount();
         }
 
         async Task Run(Func<CancellationToken, Task> work)
@@ -270,7 +278,7 @@ internal sealed partial class Shell
         {
             var window = AppWindow.Current;
             var title = Chinese ? "绑定本地工程 · 仅供参考" : "Local project · Reference only";
-            return Column(Column(
+            return DialogSurface(Column(
                 Row(Text(title).FontSize(19).FontWeight(600).Grow(),
                     ActionIcon(I.Dismiss20Regular, Words.Close, RequestClose).TestId("project-close")).AlignItems(Align.Center),
                 Row(Text(() => $"{shell.ConnectionLabel(lease)}  /  {FileLabel(project.Id)}")
@@ -279,13 +287,12 @@ internal sealed partial class Shell
                         .Color(Muted).FontSize(12)),
                 Text(Chinese ? "只读核对，不授予 Compose 或引擎写入权限。" :
                     "Read-only comparison. No Compose or engine write access is granted.").Color(Blue).Wrap(),
-                Dynamic(() => Draft is { } draft ? Editor(draft) : Result is { } review ? Results(review) : Setup()),
+                Dynamic(() => PageEntrance(Draft is { } draft ? Editor(draft) : Result is { } review ? Results(review) : Setup())),
                 Text(() => Busy ? Words.Working : Status).Color(Muted).LiveRegion().Wrap().TestId("project-status"))
                 .Width(() => Math.Min(860, window.Size.Width * .94f))
                 .Height(() => Math.Min(Result == null ? 390 : 720, window.Size.Height * .92f))
                 .Padding(22, 18).Gap(10).Background(Paper).CornerRadius(9).FontSize(13))
-                .AlignItems(Align.Center).Justify(Justify.Center).Background(Color.Hex(0).WithAlpha(.4f))
-                .Provide(UiLocale.Key, UiText.Locale).FocusScope(contain: true).AccessibleName(title)
+                .Provide(UiLocale.Key, UiText.Locale).AccessibleName(title)
                 .Semantics(s => s.Role(SemanticRole.Dialog).Modal()).Shortcut(new(Key.Escape), RequestClose);
         }
     }

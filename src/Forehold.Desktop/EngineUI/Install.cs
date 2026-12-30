@@ -174,14 +174,14 @@ internal sealed partial class Shell
                     Column(Text(guide.MachineSteps!).Wrap(), Command("init", ManualGuide.Init),
                         Command("start", ManualGuide.Start), Command("inspect", ManualGuide.Inspect)).Gap(6)),
                 Text(guide.Connection).Wrap().SelectionArea().TestId("install-connect"),
-                Text(Words.ConnectSeparately).Wrap().Color(Muted))
+                Text(Words.ReferenceWarning).Wrap().Color(Muted))
                 .Gap(8).Width(() => Math.Min(494, shell.window.Size.Width - 96)).FontSize(13);
         }
 
         Node Review(InstallationPlan plan)
         {
             if (plan.Guide is { } guide) return ManualReview(plan, guide);
-            string connect = Words.ConnectSeparately;
+            string connect = Words.ReferenceWarning;
             if (Result is { } result)
                 return Column(Title(Words.InstallationResult), Text(OutcomeText(result)).Wrap().Padding(10).Background(Tint)
                         .TestId("install-result"), HRule(),

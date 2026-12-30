@@ -2,7 +2,7 @@
 
 ## Unix 桌面版
 
-在「添加连接」中选择 CRI / CRI-O、containerd 或 Apple container。核实主机、套接字、命名空间和工具路径后连接。筛选和翻页使用现有快照，刷新时重新读取。
+在「添加连接」中选择 CRI / CRI-O、containerd 或 Apple container。核实主机、套接字、命名空间和工具路径后连接。点击列标题可排序，拖动列边缘可调整列宽。筛选、排序和翻页使用现有快照，刷新时重新读取。
 
 - CRI v1 显示运行时状态、沙箱、容器、镜像和用量。退出不一定表示失败，查看退出码及原因。
 - containerd 可列出命名空间，选定后查看容器、任务和镜像。容器可能没有运行中的任务。
@@ -14,7 +14,7 @@ Web 在服务主机访问节点。请提供相应套接字、工具和权限。�
 
 ## Desktop guide in English
 
-Choose **CRI / CRI-O**, **containerd** or **Apple container** in **Add connection**. Verify the actual host, socket owner, namespace and tool path before connecting. Filter and page the snapshot locally. Refresh to fetch new data.
+Choose **CRI / CRI-O**, **containerd** or **Apple container** in **Add connection**. Verify the actual host, socket owner, namespace and tool path before connecting. Click a column header to sort or drag its edge to resize it. Filtering, sorting and paging use the local snapshot. Refresh to fetch new data.
 
 - **CRI v1** shows runtime health, sandboxes, containers, images and sampled usage. Check an exited container’s code and reason. CPU is cumulative core nanoseconds and memory is the working set.
 - **containerd** can list namespaces. Select one to inspect containers, tasks and images. A container can exist without a running task.

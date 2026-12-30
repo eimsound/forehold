@@ -19,6 +19,7 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
     [State] internal partial Profile[] Environments { get; set; } = [];
     [State] internal partial Profile? Target { get; set; }
     [State] internal partial EngineSession? Engine { get; set; }
+    [State] private partial bool OpenRequested { get; set; } = true;
     [State] internal partial bool Connecting { get; set; }
     [State] internal partial bool Loading { get; set; }
     [State] internal partial bool Ready { get; set; }
@@ -27,19 +28,20 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
     [State] internal partial string Notice { get; set; } = "";
     [State] internal partial Surface Screen { get; set; }
     [State] internal partial Appearance Options { get; set; } = new();
-    [State] internal partial Section Area { get; set; }
+    [State] internal partial Section Area { get; set; } = Section.Overview;
     [State] internal partial Inventory? Data { get; set; }
     [State] internal partial ResourceRow[] Page { get; set; } = [];
     [State] internal partial int Count { get; set; }
+    [State] private partial int MatchedResources { get; set; }
     [State] internal partial int Offset { get; set; }
     [State] internal partial string Query { get; set; } = "";
-    [State] internal partial bool Running { get; set; }
+    [State] internal partial InventoryFilter FilterBy { get; set; }
     [State] internal partial TableViewSort Sort { get; set; } = TableViewSort.None;
     [State] internal partial bool Filtering { get; set; }
     [State] internal partial bool Dock { get; set; }
     [State] internal partial TaskSnapshot[] Activities { get; set; } = [];
     ResourceRow[] filtered = [];
-    readonly List<Section> history = [Section.Containers];
+    readonly List<Section> history = [Section.Overview];
     [State] internal partial int Position { get; set; }
     [State] internal partial int Last { get; set; }
 
@@ -73,7 +75,8 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
             var (all, preferences) = await Task.Run(() => (files.Load().Where(Supported).ToArray(), startup ?? files.Preferences()));
             if (token.IsCancellationRequested) return;
             Environments = all;
-            Target = all.FirstOrDefault();
+            pages = PageHistory.Read(files);
+            Target = all.FirstOrDefault(p => p.Id == pages.Active) ?? all.FirstOrDefault();
             SetAppearance(preferences);
             Notice = "";
             Ready = true;
@@ -125,6 +128,7 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
             _ = Observe(cleanup);
         }
         containers = null;
+        collapsedProjects = [];
         Clear();
         Activities = [];
         Dock = false;
@@ -157,7 +161,11 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
                 ?? LiveWorkspaces.FirstOrDefault(s => s.Target == profile);
             if (existing != null)
             {
-                if (ActivateWorkspace(existing)) existing.Screen = Surface.Workspace;
+                if (ActivateWorkspace(existing))
+                {
+                    existing.Screen = Surface.Workspace;
+                    if (existing.Browser == null && !existing.Connecting) existing.OpenRequested = true;
+                }
                 return;
             }
             if (Browser != null)
@@ -176,6 +184,9 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
         if (profile != Target) Disconnect();
         Target = profile;
         Screen = Surface.Workspace;
+        if (Browser != null) Go(null);
+        else if (Engine != null) Navigate(Section.Overview);
+        else if (!Connecting && !IsNative(profile)) OpenRequested = true;
     }
 
     async Task ConfirmSwitch(Profile? profile = null)
@@ -189,29 +200,54 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
                 profile != null && !Environments.Contains(profile)) return;
             Disconnect();
             if (profile != null) Target = profile;
+            OpenRequested = true;
             Screen = Surface.Workspace;
         }
         finally { Saving = false; }
     }
 
-    async Task Connect()
+    bool CanOpenSelection => Ready && IsActiveWorkspace && !Saving && Screen == Surface.Workspace &&
+        !Discovering && !Picking;
+
+    // Consume each selection once, after the workspace is active and any save has finished.
+    void OpenSelection()
     {
-#if FOREHOLD_WEB
-        if (Target is { } remote && ReviewedEngine(remote))
+        if (!OpenRequested || !CanOpenSelection) return;
+        OpenRequested = false;
+        _ = Reactive.Untracked(Connect);
+    }
+
+    Task Connect()
+    {
+        if (Target is not { } profile || IsNative(profile) || Connecting || !Environments.Contains(profile))
+            return Task.CompletedTask;
+        if (profile.Target is KubeconfigTarget) return Browser == null ? OpenCluster(profile) : RestoreClusterPage();
+        if (Engine != null) return Task.CompletedTask;
+        Application.EngineReview review;
+        try
         {
-            var review = new Application.EngineReview(remote);
-            await OpenSession(remote, (owner, token) => owner.SocketAsync(remote, review.Kind, token, fixture));
-            return;
+            if (!SafeReference(profile)) throw new ArgumentException();
+            review = new(profile);
+        }
+        catch (ArgumentException)
+        {
+            Error = ConnectionText("Check the API and TLS files. Insecure TLS is unsupported.",
+                "请检查 API 和 TLS 文件引用。不支持跳过 TLS 验证。");
+            return Task.CompletedTask;
+        }
+#if !FOREHOLD_WEB
+        if (ReviewedEngine(profile))
+        {
+            if (!SupportsTransport(review.Target))
+            {
+                Error = Words.Unsupported;
+                return Task.CompletedTask;
+            }
+            ConfigureEngineFixture?.Invoke(review);
+            return OpenSession(profile, (owner, token) => owner.OpenEngineAsync(profile, review, token, fixture));
         }
 #endif
-        if (Target is not { Target: SocketTarget socket } profile || !IsEngineSocket(profile)) return;
-        var kind = socket.Kind switch
-        {
-            SocketKind.Docker => EngineKind.Docker,
-            SocketKind.Podman => EngineKind.Podman,
-            _ => throw new InvalidOperationException()
-        };
-        await OpenSession(profile, (owner, token) => owner.SocketAsync(profile, kind, token, fixture));
+        return OpenSession(profile, (owner, token) => owner.SocketAsync(profile, review.Kind, token, fixture));
     }
 
     async Task OpenSession(Profile profile, Func<DesktopSlot, CancellationToken, Task<EngineSession>> open)
@@ -227,7 +263,9 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
             var session = await Task.Run(() => open(owner, request.Token), request.Token);
             if (slot != owner || request != opening) return;
             session.Lease.ThrowIfExpired();
+            history[0] = Area = EnginePage(session.Kind);
             Engine = session;
+            RememberPage();
         }
         catch (Exception e)
         {
@@ -244,13 +282,14 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
     void ResetHistory()
     {
         history.Clear();
-        history.Add(Area = Section.Containers);
+        history.Add(Area = Section.Overview);
         Position = Last = 0;
     }
 
-    void Navigate(Section section, bool remember = true)
+    void Navigate(Section section, bool remember = true, ResourceRow? member = null)
     {
         if (!IsActiveWorkspace || Saving || Engine == null) return;
+        LogsMaximized = false;
         Screen = Surface.Workspace;
         if (Area == section) return;
         if (remember)
@@ -262,10 +301,11 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
         }
         Clear();
         Area = section;
+        RememberPage();
         if (section is Section.Containers or Section.Overview && containers != null)
         {
-            Data = containers;
-            _ = Project();
+            Data = section == Section.Containers ? ContainerList(containers) : containers;
+            _ = Project(member: member);
         }
         else _ = LoadInventory(reuse: true);
     }
@@ -273,7 +313,8 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
     void Travel(int delta)
     {
         if (!IsActiveWorkspace || Saving) return;
-        if (Screen != Surface.Workspace) { Screen = Surface.Workspace; return; }
+        if (Screen != Surface.Workspace) { if (delta < 0) Screen = Surface.Workspace; return; }
+        if (DockMaximized) { if (delta < 0) LogsMaximized = false; return; }
         if (cluster != null || Browser != null) { ClusterTravel(delta); return; }
         if (delta < 0 && Selected is { } selected)
         {
@@ -298,11 +339,11 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
         Loading = Filtering = false;
         Data = null;
         filtered = Page = [];
-        Count = Offset = 0;
+        Count = MatchedResources = Offset = 0;
         Error = "";
         if (!reset) return;
         Query = "";
-        Running = false;
+        FilterBy = InventoryFilter.All;
         Sort = TableViewSort.None;
     }
 
@@ -340,7 +381,7 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
             var data = await Task.Run(() => Inventory.Read(engine, section, cache, request.Token));
             if (reading != request || Engine != engine) return;
             engine.Lease.ThrowIfExpired();
-            Data = data;
+            Data = section == Section.Containers ? ContainerList(data) : data;
             if (section is Section.Containers or Section.Overview) containers = data;
             if (section == Section.Projects) containers = data.Source;
             _ = Project();
@@ -354,6 +395,11 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
 
     async Task Project(bool delay = false, ResourceRow? member = null)
     {
+        if (member?.Container?.Project is { } project && collapsedProjects?.Contains(project) == true && containers != null)
+        {
+            collapsedProjects = collapsedProjects.Remove(project);
+            Data = ContainerList(containers);
+        }
         if (Data is not { } data || Engine is not { } engine) return;
         Cancel(ref filtering);
         if (Area == Section.Overview)
@@ -362,18 +408,19 @@ internal sealed partial class Shell(DesktopFiles files, Func<HttpMessageHandler>
             return;
         }
         using var request = filtering = new();
-        var (query, sort, section, running) = (Query, Sort, Area, Running);
+        var (query, sort, section, filter) = (Query, Sort, Area, FilterBy);
         Filtering = true;
         try
         {
             if (delay) await Task.Delay(140, request.Token);
-            var result = await Task.Run(() => data.Filter(query, sort, section, running, request.Token));
+            var result = await Task.Run(() => data.Filter(query, sort, section, filter, request.Token));
             if (request != filtering || Engine != engine) return;
             engine.Lease.ThrowIfExpired();
-            filtered = result;
-            Count = result.Length;
-            SetPage(0);
-            if (member != null) Select(member);
+            (filtered, MatchedResources) = result;
+            Count = filtered.Length;
+            var index = member == null ? -1 : Array.IndexOf(filtered, member);
+            SetPage(index < 0 ? 0 : PageStart(index));
+            if (index >= 0) Select(member);
         }
         catch (Exception e) { if (request == filtering) Error = Describe(e); }
         finally { if (request == filtering) { filtering = null; Filtering = false; } }

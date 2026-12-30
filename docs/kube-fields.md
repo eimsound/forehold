@@ -2,6 +2,10 @@
 
 从[集群工作区](desktop-kubernetes.md)选择一种资源和范围。点击列名排序，输入名称、状态、原因代码或关联名称筛选。打开一行查看同一快照中的摘要和条件。点击「按 UID 重新读取」可重新获取该实例。清单过期或刷新失败时，请先核对观测时间。
 
+输入 `app=checkout` 可以按单个标签精确匹配，区分大小写。支持健康检查的资源还可以勾选「仅看异常」。两种筛选都在本地进行，实时更新时会自动应用。宽窗口可点详情右上角的展开按钮，查看完整面板。点「显示列表」恢复分栏，保留当前选项卡。
+
+自定义资源的清单会显示 API 服务器随首行返回的前 12 个附加列。详情中可查看该行返回的全部列。实时更新有时不携带这些字段，缺失时请刷新清单。事件可按消息内容筛选。Secret 清单只返回元数据时，点击「显示 Secret」会按 UID 请求详情，需要对该对象的 `get` 权限。
+
 **— 表示缺少可用信息**。明确报告的零才显示为 0。权限不足、未返回字段、旧版组件或超出显示限制都可能使信息不可用。清单不会为补齐字段而查询其他资源。名称引用只表示对象记录的关系，无法证明目标仍存在。
 
 | 资源 | 如何阅读 |
@@ -28,6 +32,10 @@
 ## English
 
 Choose a resource and scope. Sort by a column or filter locally by name, status, reason code or related name. Selecting a row shows the same snapshot. **Reload by UID** fetches the object and checks its UID. Check the observation time after a failed refresh.
+
+Enter `app=checkout` to match a single label exactly, including case. Select **Issues only** for resources with health checks. Both filters run locally and apply to live updates. In a wide window, **Expand details** opens the panel across the full workspace. **Show list** restores the split view and keeps the current tab.
+
+Custom resource lists show the first 12 additional columns supplied with the API server’s first row. Details show every column received for that row. Live updates can omit those fields. Refresh the list to retrieve them again. Event filters also search the message. If a Secret list contains only metadata, **Reveal Secret** requests the details with a UID check and requires `get` access to that object.
 
 **A dash means unavailable.** Zero requires explicit evidence. Older components and display limits can leave fields blank. Forehold does not fetch related objects to fill gaps. A reference alone cannot confirm that its target still exists.
 

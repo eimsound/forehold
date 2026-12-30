@@ -76,7 +76,7 @@ internal sealed partial class Shell
         if (!IsActiveWorkspace || ActiveLog != tab || LogsCollapsed || Screen != Surface.Workspace) return null;
         return terminal.Console.Value is { } session
             ? session.View(Options, terminal.Paste).Padding(8, 3).Grow()
-            : Center(Caption(Words.Loading));
+            : Center(ProgressRing().AccessibleName(Words.Loading), Caption(Words.Loading));
     });
 
     bool HasEngineTerminal(EngineRow row)

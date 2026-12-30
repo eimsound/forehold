@@ -1,5 +1,11 @@
+using System.Text.Json;
+using Forehold.Application;
+using Forehold.Clusters;
 using Forehold.Connections;
+using Forehold.Desktop.Cluster;
+using Forehold.Diagnostics;
 using Fuju;
+using Fuju.Fluent;
 using Fuju.Testing;
 using Xunit;
 
@@ -13,7 +19,7 @@ public sealed partial class WorkspaceTests
         if (profile != null)
         {
             ui.Click(here.FindByTestId("settings"));
-            ui.Click(here.FindByTestId("settings-Connections"));
+            ChooseSetting(ui, UiText.Words.Connections, source);
         }
         ui.Click(here.FindByTestId(profile == null ? "workspace-open" : $"workspace-open-{profile.Id}"));
         ui.RunUntilIdle();
@@ -23,9 +29,145 @@ public sealed partial class WorkspaceTests
         Assert.False(source.IsEffectivelyVisible);
         Assert.True(sibling.IsEffectivelyVisible);
         Assert.Equal(profile ?? source.Target, sibling.Target);
-        Assert.Null(sibling.Engine);
-        Assert.Null(sibling.Browser);
+
         return sibling;
+    }
+
+    sealed class RestoreApi(SessionLease lease) : IClusterIO
+    {
+        public SessionLease Lease => lease;
+        internal readonly TaskCompletionSource Requested = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource<Reply> Types = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<Reply> ReadAsync(Request request)
+        {
+            if (request.Operation != Operation.Discover) return Task.FromResult(new Reply { State = State.Ok });
+            if (request.Version == "")
+                return Task.FromResult(new Reply { State = State.Ok, GroupVersions = { "demo.test/v1" } });
+            Requested.TrySetResult();
+            return Types.Task;
+        }
+
+        public Task<(State, LogEntry?)> LogsAsync(PodSnapshot snapshot, bool previous) => throw new NotSupportedException();
+        public Task<Reply> PreviewAsync(Reference source, int replicas) => throw new NotSupportedException();
+        public Task<Reply> ConfirmAsync(string ticket, bool zero) => throw new NotSupportedException();
+        public Task<Reply> ResolveAsync(Reference source, uint port) => throw new NotSupportedException();
+        public Task<Reply> StartAsync(Choice choice, uint local) => throw new NotSupportedException();
+        public Task<Reply> StopAsync(string ticket) => throw new NotSupportedException();
+    }
+
+    RestoreApi SeedClusterPage(Session session, SavedPage saved)
+    {
+        var engine = Seed();
+        var profile = Profile.ForTarget(new KubeconfigTarget(), Path.Combine(directory.FullName, "fixture"), "dev");
+        Files.Change(null, profile);
+        var history = new PageHistory { Active = engine.Id, Pages = { [profile.Id] = saved } };
+        Files.SavePages(JsonSerializer.Serialize(history, SettingsJson.Default.PageHistory));
+        return new(session.Activate(profile, "server", "dev", "pin"));
+    }
+
+    static Shell BackgroundCluster(UITest ui, Shell first, RestoreApi api)
+    {
+        var host = ui.Find<Shell.WorkspaceHost>();
+        host.Open(first, api.Lease.Profile);
+        var cluster = host.Active;
+        host.Active = first; // Mount the new tab in the background.
+        ui.RunUntilIdle();
+        // Complete the connection while the tab's initial open request is still queued.
+        cluster.Review = ClusterReview.CreateDirect(api, new("dev", "fixture", "user", "demo", "server", true, true),
+            "pin", _ => Task.FromResult(State.Ok));
+        cluster.ActivateBrowser(ClusterBrowser.CreateDirect(api), "demo");
+        ui.RunUntilIdle();
+        Assert.Null(cluster.View);
+        return cluster;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WorkspaceTabsRestoreBackgroundClusterPageOnActivationOrClose(bool close)
+    {
+        using var session = new Session();
+        var saved = new SavedPage("/v1/pods", "other");
+        var api = SeedClusterPage(session, saved);
+        using var ui = Mount();
+        var first = Ready(ui);
+        Loaded(ui, first);
+        var cluster = BackgroundCluster(ui, first, api);
+        if (close) Assert.True(ui.Await(ui.Find<Shell.WorkspaceHost>().CloseAsync(first)));
+        else Assert.True(first.ActivateWorkspace(cluster));
+        ui.RunUntilIdle();
+        Assert.True(cluster.IsActiveWorkspace);
+        Assert.Equal(saved, PageHistory.Read(Files).Pages[api.Lease.ProfileId]);
+        Assert.Equal(ResourceType.Pods, cluster.View!.Type);
+        Assert.Equal(saved.Scope, cluster.View.Namespace);
+    }
+
+    [Theory]
+    [InlineData("inactive")]
+    [InlineData("reactivated")]
+    [InlineData("saving")]
+    [InlineData("settings")]
+    [InlineData("commands")]
+    [InlineData("discovery")]
+    [InlineData("missing")]
+    public void WorkspaceTabsDeferClusterRestoreDuringDiscovery(string interruption)
+    {
+        using var session = new Session();
+        var saved = new SavedPage(interruption == "missing" ? "demo.test/v1/removed" : "demo.test/v1/widgets", "other");
+        var api = SeedClusterPage(session, saved);
+        using var ui = Mount();
+        var first = Ready(ui);
+        Loaded(ui, first);
+        var cluster = BackgroundCluster(ui, first, api);
+        Assert.True(first.ActivateWorkspace(cluster));
+        ui.RunUntil(() => api.Requested.Task.IsCompleted);
+        switch (interruption)
+        {
+            case "inactive": Assert.True(cluster.ActivateWorkspace(first)); break;
+            case "reactivated":
+                Assert.True(cluster.ActivateWorkspace(first));
+                ui.RunUntilIdle();
+                Assert.True(first.ActivateWorkspace(cluster));
+                break;
+            case "saving": cluster.Saving = true; break;
+            case "missing":
+            case "settings": ui.Click(ui.Within(cluster).FindByTestId("settings")); break;
+            case "commands": ui.PressShortcut('k'); break;
+            case "discovery": ui.Click(ui.Within(cluster).FindByTestId("api-groups")); break;
+        }
+        ui.RunUntilIdle();
+        var screen = interruption switch
+        {
+            "settings" or "missing" => Surface.Settings,
+            "commands" => Surface.Commands,
+            _ => Surface.Workspace
+        };
+        Assert.Equal(saved, PageHistory.Read(Files).Pages[api.Lease.ProfileId]);
+        api.Types.SetResult(new Reply { State = State.Ok, Resources = {
+            new Forehold.Clusters.Resource { Name = "widgets", Kind = "Widget", Namespaced = true } } });
+        ui.RunUntil(() => Shell.FindEntry(cluster.SidebarRows, "nav-api-demo.test/v1/widgets") != null);
+        ui.RunUntilIdle();
+        Assert.Equal(screen, cluster.Screen);
+        Assert.Equal(interruption == "discovery", cluster.Discovering);
+        if (interruption != "reactivated") Assert.Null(cluster.View);
+        Assert.Equal(saved, PageHistory.Read(Files).Pages[api.Lease.ProfileId]);
+
+        if (!cluster.IsActiveWorkspace) Assert.True(first.ActivateWorkspace(cluster));
+        cluster.Saving = false;
+        if (cluster.Discovering) ui.Click(ui.Within(cluster).FindByTestId("api-back"));
+        if (screen != Surface.Workspace) ui.Press(Key.Escape);
+        if (interruption == "missing")
+        {
+            ui.RunUntil(() => cluster.Readings.ContainsKey(ResourceType.Pods));
+            Assert.Null(cluster.View);
+            Assert.Equal(new SavedPage("", saved.Scope), PageHistory.Read(Files).Pages[api.Lease.ProfileId]);
+            return;
+        }
+        ui.RunUntil(() => cluster.View != null);
+        Assert.Equal("widgets", cluster.View!.Type.Resource);
+        Assert.Equal(saved.Scope, cluster.View.Namespace);
+        Assert.Equal(saved, PageHistory.Read(Files).Pages[api.Lease.ProfileId]);
     }
 
     [Fact]
@@ -34,7 +176,7 @@ public sealed partial class WorkspaceTests
         Seed("lab");
         using var ui = Mount();
         var first = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, first);
         Loaded(ui, first);
         var lease = first.Engine!.Lease;
         var match = first.Page.Single(r => r.Cells[0] == "api-00002");
@@ -42,6 +184,7 @@ public sealed partial class WorkspaceTests
         var focus = AppWindow.Of(first).FocusedNode;
         Assert.NotNull(focus);
         var second = OpenSibling(ui, first);
+        Loaded(ui, second);
         Assert.Empty(first.SearchPeers());
         var hidden = ui.Within(first);
         Assert.False(hidden.FindByTestId("refresh").IsEffectivelyEnabled);
@@ -53,10 +196,10 @@ public sealed partial class WorkspaceTests
         Assert.Equal(Surface.Workspace, first.Screen);
         Assert.Same(lease, first.Engine!.Lease);
         Assert.False(first.Loading);
-        Assert.Equal(3, calls.Count);
+        Assert.Equal(6, calls.Count);
 
         var here = ui.Within(second);
-        ui.Click(here.FindByTestId("connect"));
+        ViewContainers(ui, second);
         Loaded(ui, second);
         var other = second.Engine!.Lease;
         Assert.NotEqual(lease.Generation, other.Generation);
@@ -88,7 +231,7 @@ public sealed partial class WorkspaceTests
         ui.RunUntilIdle();
         Assert.True(second.IsActiveWorkspace);
         SearchPort();
-        ui.Click("workspace-close-1");
+        CloseTab(ui, ui.Within(second).FindByTestId("workspace-1"));
         ui.RunUntil(() => !first.IsMounted);
         ui.RunUntilIdle();
         Assert.True(lease.Lifetime.IsCancellationRequested);
@@ -179,20 +322,18 @@ public sealed partial class WorkspaceTests
     {
         var engine = Seed("retained");
         var cluster = Profile.ForTarget(new KubeconfigTarget(), Path.Combine(directory.FullName, "never-open"),
-            "west", production: true, preferredNamespace: "blue");
+            "west", preferredNamespace: "blue");
         Files.Change(null, cluster);
         var node = Profile.ForTarget(new SocketTarget(SocketKind.Node), Path.Combine(directory.FullName, "unused"));
         Files.Change(null, node);
         using var ui = Mount();
         var first = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, first);
         Loaded(ui, first);
         var lease = first.Engine!.Lease;
         var count = calls.Count;
         var second = OpenSibling(ui, first, cluster);
         var third = OpenSibling(ui, second);
-        Assert.NotEmpty(ui.FindAllContainingText(UiText.Words.ProductionPrefix));
-        Assert.NotEmpty(ui.FindAllContainingText(UiText.Words.Production));
         ui.Click(ui.Within(third).FindByTestId("manage"));
         ui.Type("cluster-name", "lab west");
         ui.Click("mode-Icon");
@@ -204,7 +345,6 @@ public sealed partial class WorkspaceTests
         var saved = Files;
         var alias = saved.Load().Single(p => p.Id == cluster.Id);
         Assert.Equal("lab west", alias.Label);
-        Assert.True(alias.Production);
         Assert.Equal(cluster.PreferredNamespace, alias.PreferredNamespace);
         Assert.Equal(AvatarIcon.Cloud, saved.AvatarFor(cluster.Id).Icon);
         Assert.Equal(engine, first.Target);
@@ -213,13 +353,12 @@ public sealed partial class WorkspaceTests
         Assert.Equal(alias, second.Target);
         Assert.Equal(alias, third.Target);
         Assert.NotEmpty(ui.FindAll(n => n.TestIdentifier == "avatar-Cloud"));
-        ui.Click("workspace-2");
+        ui.Click(ui.Within(third).FindByTestId("workspace-2"));
         ui.RunUntilIdle();
         var reopened = first.LiveWorkspaces.Single(s => s.IsActiveWorkspace);
         Assert.Equal(alias, reopened.Target);
         Assert.Null(reopened.Browser);
         Assert.Null(reopened.Review);
-        Assert.NotEmpty(ui.FindAllContainingText(UiText.Words.ProductionPrefix));
         Assert.Same(lease, first.Engine!.Lease);
         Assert.False(lease.Lifetime.IsCancellationRequested);
         Assert.Equal(count, calls.Count);
@@ -231,10 +370,11 @@ public sealed partial class WorkspaceTests
         Seed();
         using var ui = Mount();
         var first = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, first);
         Loaded(ui, first);
         var lease = first.Engine!.Lease;
         var active = OpenSibling(ui, first);
+        Loaded(ui, active);
         var host = ui.Find<Shell.WorkspaceHost>();
         var count = calls.Count;
         first.Dispatching = true;
@@ -264,7 +404,7 @@ public sealed partial class WorkspaceTests
         var p = Seed();
         using var ui = Mount();
         var first = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, first);
         Loaded(ui, first);
         var lease = first.Engine!.Lease;
         var count = calls.Count;
@@ -276,9 +416,8 @@ public sealed partial class WorkspaceTests
         var second = first.LiveWorkspaces.Single(s => s.IsActiveWorkspace);
         Assert.NotSame(first, second);
         Assert.Same(first.Environments, second.Environments);
-        Assert.Equal(count, calls.Count);
-        ui.Click("connect");
         Loaded(ui, second);
+        Assert.Equal(count + 3, calls.Count);
         var other = second.Engine!.Lease;
         Assert.NotEqual(lease.Generation, other.Generation);
         count = calls.Count;
@@ -303,13 +442,13 @@ public sealed partial class WorkspaceTests
         var profile = Seed("second");
         using var ui = Mount();
         var first = Ready(ui);
-        ui.Click("connect");
+        ViewContainers(ui, first);
         Loaded(ui, first);
         var lease = first.Engine!.Lease;
-        ui.Click("nav-Overview");
-        ui.Click("nav-Containers");
+        ChooseSection(ui, Section.Overview);
+        ChooseSection(ui, Section.Containers);
         Loaded(ui, first);
-        ui.Click(ui.FindByText(first.Page[0].Cells[0]));
+        ui.Click(ui.FindByText(first.Page.First(r => r.Container != null).Cells[0]));
         ui.Press('l');
         ui.RunUntil(() => first.ActiveLog?.Snapshot.Value != null);
         var log = first.ActiveLog!;
@@ -318,8 +457,7 @@ public sealed partial class WorkspaceTests
         var second = OpenSibling(ui, first);
         var here = ui.Within(second);
         ui.Click(here.FindByTestId($"profile-{profile.Id}"));
-        Assert.Equal(count, calls.Count);
-        ui.Click(here.FindByTestId("connect"));
+        ViewContainers(ui, second);
         Loaded(ui, second);
         var other = second.Engine!.Lease;
         Assert.NotEqual(lease.Generation, other.Generation);
@@ -332,34 +470,48 @@ public sealed partial class WorkspaceTests
         var focus = AppWindow.Of(second).FocusedNode;
         Assert.NotNull(focus);
         count = calls.Count;
+        var tabs = Assert.IsType<KeyedTabViewNode<Shell, Shell>>(here.FindByTestId("workspace-tabs"));
+        var selectedHeader = tabs.Headers[1];
         ui.Type("api-00001");
         Loaded(ui, second);
-        Assert.Single(second.Page);
+        Assert.Single(second.Page, r => r.Container != null);
         ui.Press(Key.PageUp, KeyModifiers.Control);
         ui.RunUntilIdle();
         Assert.True(first.IsActiveWorkspace);
         Assert.Same(pane, ui.Within(first).FindByTestId("log-dock"));
         Assert.Same(log, first.ActiveLog);
         Assert.Same(lease, first.Engine!.Lease);
-        Assert.Equal(2, first.Position);
+        Assert.Equal(3, first.Position);
         Assert.False(second.ActivateWorkspace(second));
         ui.PressShortcut('k');
         Assert.Equal(Surface.Commands, first.Screen);
         Assert.Equal(Surface.Workspace, second.Screen);
+        Assert.False(pane.IsEffectivelyVisible);
         ui.Press(Key.Escape);
-        ui.Click("workspace-2");
+        Assert.Same(pane, ui.Within(first).FindByTestId("log-dock"));
+        Assert.True(pane.IsEffectivelyVisible);
+        ui.Click(ui.Within(first).FindByTestId("workspace-2"));
         ui.RunUntilIdle();
         Assert.Same(focus, AppWindow.Of(second).FocusedNode);
+        Assert.Same(tabs, here.FindByTestId("workspace-tabs"));
+        Assert.Same(selectedHeader, tabs.Headers[tabs.SelectedIndex]);
+        Assert.True(ui.Focus(selectedHeader));
+        ui.Press(Key.ArrowLeft, KeyModifiers.Alt | KeyModifiers.Shift);
+        ui.RunAnimations();
+        Assert.Same(second, second.LiveWorkspaces[0]);
+        Assert.Same(selectedHeader, tabs.Headers[0]);
+        Assert.Same(pane, ui.Within(first).FindByTestId("log-dock"));
         Assert.Equal("api-00001", second.Query);
         Assert.Equal(count, calls.Count);
-        ui.Click("workspace-close-1");
+        CloseTab(ui, ui.Within(second).FindByTestId("workspace-1"));
         ui.RunUntil(() => !first.IsMounted);
         Assert.Null(log.Snapshot.Value);
         Assert.True(lease.Lifetime.IsCancellationRequested);
         Assert.False(other.Lifetime.IsCancellationRequested);
         Assert.False(second.ActivateWorkspace(first));
         Assert.Same(second, Assert.Single(second.LiveWorkspaces));
-        ui.Click("workspace-close-2");
+        ui.Expect("workspace-tabs").IsAbsent();
+        RetireOnlyWorkspace(ui);
         ui.RunUntil(() => !second.IsMounted);
         Assert.True(other.Lifetime.IsCancellationRequested);
         var fresh = ui.Find<Shell>();
@@ -377,21 +529,22 @@ public sealed partial class WorkspaceTests
         {
             using var ui = Mount();
             var first = Ready(ui);
-            ui.Click("connect");
+            ViewContainers(ui, first);
             Loaded(ui, first);
             var lease = first.Engine!.Lease;
             var other = OpenSibling(ui, first, alternate);
-            ui.Click(ui.Within(other).FindByTestId("connect"));
+            ViewContainers(ui, other);
             Loaded(ui, other);
             var retained = other.Engine!.Lease;
             var third = OpenSibling(ui, other);
+            Loaded(ui, third);
             var count = calls.Count;
             ui.Click(ui.Within(third).FindByTestId("settings"));
             var choice = Language == "zh-CN" ? LanguageChoice.English : LanguageChoice.Chinese;
             Pick(ui, third, "language", (int)choice);
             Assert.All(third.LiveWorkspaces, s => Assert.Equal(choice, s.Options.Language));
             Assert.Equal(Language == "zh-CN" ? "en" : "zh-Hans", UiLocale.At(ui.Within(other).FindByTestId("filter")).Language);
-            ui.Click(ui.Within(third).FindByTestId("settings-Connections"));
+            ChooseSetting(ui, UiText.Words.Connections, third);
             ui.Click(ui.Within(third).FindByTestId($"edit-{profile.Id}"));
             ui.Fill("name", "renamed");
             ui.Click("save");
@@ -422,7 +575,6 @@ public sealed partial class WorkspaceTests
         using var handler = new PendingApi(pending);
         using var ui = Mount(handler: () => handler);
         var first = Ready(ui);
-        ui.Click("connect");
         ui.RunUntil(() => (first.Loading || first.Connecting) && handler.Sent.IsSet);
         var active = first;
         for (int i = 1; i < 6; i++) active = OpenSibling(ui, active);
@@ -436,7 +588,7 @@ public sealed partial class WorkspaceTests
         active.Dispatching = false;
         Assert.True(active.ActivateWorkspace(first));
         ui.RunUntilIdle();
-        ui.Click("workspace-close-1");
+        CloseTab(ui, ui.Within(first).FindByTestId("workspace-1"));
         ui.RunUntil(() => !first.IsMounted && handler.Canceled.IsSet);
         Assert.Equal(5, active.LiveWorkspaces.Count);
         Assert.True(ui.Await(AppWindow.Of(active).Close()));

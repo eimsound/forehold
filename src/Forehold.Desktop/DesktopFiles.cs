@@ -139,14 +139,20 @@ internal sealed class DesktopFiles(string directory)
             ? new(mode, parts[1] == "compact", language) : new();
     }
 
-    public void Save(Appearance value)
+    readonly string pages = Path.Combine(directory, "workspace-pages.json");
+    internal string? ReadPages() => File.Exists(pages) && new FileInfo(pages).Length <= 1048576
+        ? File.ReadAllText(pages) : null;
+    internal void SavePages(string json) => Write(pages, json);
+    public void Save(Appearance value) => Write(settings, value.Encode());
+
+    void Write(string path, string content)
     {
         Directory.CreateDirectory(directory);
-        var temp = settings + "." + Guid.NewGuid();
+        var temp = path + "." + Guid.NewGuid();
         try
         {
-            File.WriteAllText(temp, value.Encode());
-            File.Move(temp, settings, true);
+            File.WriteAllText(temp, content);
+            File.Move(temp, path, true);
         }
         finally { File.Delete(temp); }
     }

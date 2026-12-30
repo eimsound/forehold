@@ -37,18 +37,25 @@ internal sealed partial class Shell
         var ns = item?.Namespace ?? view.Namespace;
         var verb = action switch { WorkloadAction.Create => "create", WorkloadAction.Apply => "patch", _ => "delete" };
         var supported = OffersVerb(view.Type, verb) && (item == null || OffersVerb(view.Type, "get"));
-        bool Available() => supported && IsActiveWorkspace && !Saving && !Dispatching && !Inspecting && !Loading && !Filtering &&
+        bool Granted() => owner.Granted(action, ns);
+        bool Available() => supported && Granted() && IsActiveWorkspace && !Saving && !Dispatching && !Inspecting && !Loading && !Filtering &&
             View == view && Browser == owner && view.IsCurrent && (!view.Type.Namespaced || ValidScope(ns)) &&
             (item == null || Fresh(item) && SafeText(item.Name) && SafeText(item.Uid) && SafeText(item.Revision) &&
                 !string.IsNullOrWhiteSpace(item.Revision));
 
+        void Open()
+        {
+            if (Available()) OpenWorkload(owner, view, action, item);
+        }
+        var label = WorkloadLabel(action);
+        var hint = !supported ? $"Kubernetes · {(!OffersVerb(view.Type, verb) ? verb : "get")} · {Words.Unsupported}" :
+            view.Type.Namespaced && !ValidScope(ns) ? Local("Select one namespace", "请选择一个命名空间") :
+            !Granted() ? SessionUnavailable :
+            item != null ? Words.RequireUidAndVersion :
+            $"{label} {view.Type.Kind}";
         return Show(() => owner.SupportsWorkload(view.Type, action), () =>
-            SubtleButton(WorkloadLabel(action), () =>
-            {
-                if (!Available()) return;
-                OpenWorkload(owner, view, action, item);
-            }).Enabled(Available).ToolTip(!supported ? $"Kubernetes · {(!OffersVerb(view.Type, verb) ? verb : "get")} · {Words.Unsupported}" : item == null ? LocalText("Select one namespace", "请选择一个命名空间") :
-                Words.RequireUidAndVersion).TestId($"workload-{action}"));
+            (action == WorkloadAction.Create ? AccentButton(label, Open) : SubtleButton(label, Open))
+                .Enabled(Available).ToolTip(hint).TestId($"workload-{action}"));
     }
 
     void OpenWorkload(ClusterBrowser owner, ResourceView view, WorkloadAction action, ResourceItem? item)

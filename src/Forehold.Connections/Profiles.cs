@@ -11,7 +11,9 @@ public sealed record Profile
 
     public ProfileTarget? Target { get; }
     public string? Label { get; }
-    public bool Production { get; }
+    // Accept the retired field in strict profile files, but never write it back.
+    [JsonInclude, JsonPropertyName("Production"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool LegacyFlag { get => false; init { } }
     public string? PreferredNamespace { get; }
 
     public Profile(Guid id, string localPath, string? context = null)
@@ -19,7 +21,7 @@ public sealed record Profile
 
     [JsonConstructor]
     public Profile(Guid id, string localPath, string? context, ProfileTarget? target,
-        string? label = null, bool production = false, string? preferredNamespace = null)
+        string? label = null, string? preferredNamespace = null)
     {
         if (id == Guid.Empty || (target is null
             ? !ProfileTarget.Local(localPath) || context != null && !ProfileTarget.Text(context)
@@ -29,7 +31,6 @@ public sealed record Profile
             throw new ArgumentException("Invalid profile reference.");
         Target = target;
         Label = label;
-        Production = production;
         PreferredNamespace = preferredNamespace;
         Id = id;
         LocalPath = localPath;
@@ -37,9 +38,9 @@ public sealed record Profile
     }
 
     public static Profile ForTarget(ProfileTarget target, string localPath = "", string? context = null,
-        string? label = null, bool production = false, string? preferredNamespace = null)
+        string? label = null, string? preferredNamespace = null)
         => new(Guid.NewGuid(), localPath, context, target ?? throw new ArgumentNullException(nameof(target)),
-            label, production, preferredNamespace);
+            label, preferredNamespace);
 
     public static Profile Create(string localPath, string? context = null)
         => new(Guid.NewGuid(), localPath, context);

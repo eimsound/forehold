@@ -49,6 +49,19 @@ ENVTEST_ASSETS=/absolute/path/to/envtest \
 python3 tools/envtest/run.py dotnet test tests/Forehold.Desktop.Tests -c Release --no-build
 ```
 
+## Fuju 动画与键盘回归
+
+连接栏、引擎侧栏、Kubernetes 资源树和设置页使用 Fuju `NavigationView`。连接栏按档案 ID 复用行，资源树按资源键加载子项。上下键、Home 和 End 只移动焦点，Enter 或空格打开连接或资源。资源树还支持左右键展开、折叠和返回父级。测试应在指定导航面板内查询条目，展开后用 `ui.RunAnimations()` 等待布局稳定。
+
+工作区和日志使用 `KeyedTabView` 管理选择、关闭、排序和溢出滚动。面板按会话键独立挂载，切换、重排或短暂打开命令面板时保留已有会话。详情页使用 `SelectorBar`，浮层跟随主题的 `AnimateFlyout`。
+
+以下用例覆盖 900 个连接的首尾跳转、折叠资源树、选中指示条的中间帧、对话框关闭、减少动态效果和日志面板收放。测试浮层时先断言它已离开 `OpenPopupHosts`，再用 `ui.RunAnimations()` 推进测试时钟，检查平台窗口已销毁。
+
+```sh
+dotnet test tests/Forehold.Desktop.Tests -c Release --no-build \
+  --filter 'FullyQualifiedName~RailVirtualizesSavedConnections|FullyQualifiedName~ResourceTreeArrows|FullyQualifiedName~ResourcePaneResizes|FullyQualifiedName~WorkspaceTabs|FullyQualifiedName~RailAndFluentSelection|FullyQualifiedName~ResourceIndicatorTravels|FullyQualifiedName~ClosingOverlay|FullyQualifiedName~WorkloadCreateDismissal|FullyQualifiedName~NarrowRefreshRetainsFilter'
+```
+
 ## 日志视图
 
 桌面和 Web 共用 Forehold 的 [LogView](../../../src/Forehold.UI/LogView.cs)。列表按日志行的稳定键虚拟化，每项由一个 `TerminalUI.Rows` 绘制，软折行不影响跨行选择和复制。[查找](../../../src/Forehold.UI/LogView.Search.cs)按帧扫描，在 256 列下缓存每行的纯文字，显示时从当前列宽下的 `TerminalRow.Join` 结果计算命中区间，调用一次 `WithAttributes` 将整行命中批量反色，再给当前命中加双下划线。选区起点因淘汰移到过滤后列表的第一行时显示裁剪提示。可单独运行[日志回归测试](../../../tests/Forehold.Desktop.Tests/LiveLogs/LogViewTests.cs)。
@@ -59,7 +72,7 @@ dotnet test tests/Forehold.Desktop.Tests -c Release --filter FullyQualifiedName~
 
 ## 桌面版构建
 
-从仓库根目录使用 .NET 11 SDK。在 Linux x64 图形会话验证，需 ICU、fontconfig 和支持中文的系统字体。使用 nuget.org 发布的 Fuju.Sdk、Fuju.Fluent、Fuju.Icons.Fluent、Fuju.Testing 和 Fuju.Terminal 0.1.0-preview.36 以及 Fuju.Editor 0.1.0-preview.34。无需本地 Fuju 源码或 Node.js。
+从仓库根目录使用 .NET 11 SDK。在 Linux x64 图形会话验证，需 ICU、fontconfig 和支持中文的系统字体。Fuju.Sdk、Fuju.Fluent、Fuju.Icons.Fluent、Fuju.Testing、Fuju.Editor 和 Fuju.Terminal 统一使用 0.1.0-preview.38。无需本地 Fuju 源码或 Node.js。
 
 ```sh
 dotnet build src/Forehold.Desktop -c Release

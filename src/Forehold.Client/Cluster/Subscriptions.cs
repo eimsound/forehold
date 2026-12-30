@@ -19,6 +19,12 @@ public sealed partial class ClusterBrowser
 
 public sealed partial class ResourceView
 {
+    // The session's namespace feed shares the list cache but never becomes the selected resource.
+    readonly bool sessionFeed;
+    internal ResourceView(ClusterBrowser browser) : this(browser, ResourceType.Namespaces, "") => sessionFeed = true;
+
+    bool CanWatch => sessionFeed ? !browser.RequiresApproval : IsCurrent;
+
     /// <summary>Apply a subscription in order, including empty resets and bookmark checkpoints.</summary>
     public async IAsyncEnumerable<Observation<ResourcePage>> WatchAsync(ResourcePage source,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default)
@@ -62,7 +68,7 @@ public sealed partial class ResourceView
 
     Request SubscriptionRequest(ResourcePage source)
     {
-        Check();
+        if (!CanWatch) throw new OperationCanceledException();
         if (page.Invalid || page.Latest?.Value != source || source.WatchId.Length == 0 ||
             Type.Projection == Projection.Metrics || Type.Group == "metrics.k8s.io")
             throw new InvalidOperationException();
@@ -76,7 +82,7 @@ public sealed partial class ResourceView
     {
         lock (browser.Gate)
         {
-            if (!IsCurrent || page.Invalid || page.Pending != null || page.Latest is not { IsCurrent: true } prior ||
+            if (!CanWatch || page.Invalid || page.Pending != null || page.Latest is not { IsCurrent: true } prior ||
                 prior.Value != before || before.Series != after.Series) return null;
             before.Stamp.Changed = true;
             Observation<ResourcePage>? result = null;
@@ -87,7 +93,7 @@ public sealed partial class ResourceView
                         (UsesNamespacePage || IsCurrent);
             }
             page.Latest = result = new(prior, after, Current);
-            return UsesNamespacePage ? new(result, this) : result;
+            return UsesNamespacePage && !sessionFeed ? new(result, this) : result;
         }
     }
 
@@ -95,7 +101,7 @@ public sealed partial class ResourceView
     {
         lock (browser.Gate)
         {
-            if (!IsCurrent || page.Latest?.Value != before) return;
+            if (!CanWatch || page.Latest?.Value != before) return;
             before.Stamp.Changed = true;
             Invalidate();
             ResetDetail();

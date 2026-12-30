@@ -22,7 +22,7 @@ internal sealed partial class Shell
             get
             {
                 _ = shell.AgeVersion;
-                return Current && shell.ScopeName == view.Namespace && owner.Granted(WorkloadAction.Create, view.Namespace);
+                return Current && shell.MatchesScope(view) && owner.Granted(WorkloadAction.Create, view.Namespace);
             }
         }
 
@@ -180,7 +180,7 @@ internal sealed partial class Shell
                 Forget();
                 if (!lifetime.IsCancellationRequested) Error = "";
             });
-            return Column(Column(
+            return DialogSurface(Column(
                 Row(Text(title).FontSize(19).FontWeight(600).Grow(),
                     SubtleButton(FileLabel, OpenFile).Enabled(() => FilePicker.IsSupported && CanCreate &&
                         !Busy && !Finished && !Discarding && Replacement == null).TestId("workload-file"),
@@ -196,8 +196,7 @@ internal sealed partial class Shell
                     Dynamic(CreateActions)).Gap(8).AlignItems(Align.Center))
                 .Width(() => Math.Min(1120, window.Size.Width * .95f)).Height(() => Math.Min(780, window.Size.Height * .92f))
                 .Padding(18).Gap(9).Background(Paper).CornerRadius(9).FontSize(13))
-                .AlignItems(Align.Center).Justify(Justify.Center).Background(Color.Hex(0x000000).WithAlpha(.4f))
-                .FocusScope(contain: true).AccessibleName(title)
+                .AccessibleName(title)
                 .Semantics(s => s.Role(SemanticRole.Dialog).Modal()).Shortcut(new(Key.Escape), CancelCreate);
         }
     }

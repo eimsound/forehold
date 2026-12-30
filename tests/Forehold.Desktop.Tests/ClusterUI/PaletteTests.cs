@@ -26,25 +26,23 @@ public sealed partial class Interactions
         ui.RunUntilIdle();
         ui.Click("manage");
         ui.Fill("cluster-name", "renamed");
-        ui.Click("cluster-production");
         ui.Fill("cluster-namespace", "blue");
         ui.Click("save");
         Wait(ui, () => !shell.Saving);
         Assert.Equal("renamed", shell.Target!.Label);
-        Assert.True(shell.Target.Production);
         Assert.Same(io.Lease, shell.Browser!.Lease);
         ui.PressShortcut('k');
         ui.Type("command-query", ":deploy");
         ui.Press(Key.Enter);
-        Assert.Same(ResourceType.Deployments, shell.PendingType);
+        Assert.Same(ResourceType.Deployments, shell.View!.Type); Idle(ui, shell);
         ui.Press(Key.Escape);
         ui.PressShortcut('k');
         ui.Type("command-query", ":pods");
         var p = shell.Target;
-        shell.Target = new(p.Id, p.LocalPath, p.Context, p.Target, "updated", true, "blue");
+        shell.Target = new(p.Id, p.LocalPath, p.Context, p.Target, "updated", "blue");
         ui.Press(Key.Enter);
-        Assert.Same(ResourceType.Pods, shell.PendingType);
-        Assert.Equal(0, io.Reads);
+        Assert.Same(ResourceType.Pods, shell.View!.Type); Idle(ui, shell);
+        Assert.Equal(2, io.Reads);
     }
 
     [Fact]
@@ -59,14 +57,13 @@ public sealed partial class Interactions
         ui.PressShortcut('k');
         ui.Type("command-query", ":deploy");
         ui.Press(Key.Enter);
-        Assert.Same(ResourceType.Deployments, s.PendingType);
+        Assert.Same(ResourceType.Deployments, s.View!.Type); Idle(ui, s);
         ui.Press(Key.Escape);
         ui.PressShortcut('k');
         ui.Type("command-query", ":pods");
         ui.Press(Key.Enter);
-        Assert.Same(ResourceType.Pods, s.PendingType);
-        Assert.Equal(0, io.Reads);
-        ui.Click("use-ns");
+        Assert.Same(ResourceType.Pods, s.View!.Type); Idle(ui, s);
+        Assert.Equal(2, io.Reads);
         Idle(ui, s);
         ui.Type("k-filter", "test-00001");
         Idle(ui, s);
@@ -91,7 +88,7 @@ public sealed partial class Interactions
         ui.Expect("cached-0").IsAbsent();
         Assert.NotEmpty(ui.FindAllContainingText(Expected("expired or unavailable", "已过期或不可用")));
         Assert.Equal("uid-29000", s.CurrentItem?.Uid);
-        Assert.Equal(1, io.Reads);
+        Assert.Equal(2, io.Reads);
         Assert.Equal(0, io.Tails + io.Confirms + io.Stops);
     }
 
@@ -109,7 +106,6 @@ public sealed partial class Interactions
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
         ui.Click("nav-Pod");
-        ui.Click("use-ns");
         Idle(ui, s);
         var id = new ObjectIdentity("Pod", "demo", "worker", "worker");
         s.Forwards = [new(new(id, 80, id, 80, null),
@@ -148,7 +144,6 @@ public sealed partial class Interactions
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
         ui.Click("nav-Pod");
-        ui.Click("use-ns");
         Idle(ui, s);
         ui.Type("k-filter", "by-name");
         Idle(ui, s);
@@ -173,12 +168,11 @@ public sealed partial class Interactions
         using var ui = UITest.Mount(new Window("Fixture", new Size(1600, 800), () =>
             UI.Row((a = new Shell(Files, null, new(), Language)).Grow(),
                 (b = new Shell(Files, null, new(), Language)).Grow())));
-        Wait(ui, () => a!.Ready && b!.Ready);
+        Wait(ui, () => a!.Ready && b!.Ready && !a.Connecting && !b.Connecting);
         var browser = new ClusterBrowser(io, default, null, TimeProvider.System);
         b!.ActivateBrowser(browser, "demo");
         ui.RunUntilIdle();
-        ui.Click("nav-Pod");
-        ui.Click("use-ns");
+        ChooseKind(ui, "Pod", b);
         Idle(ui, b);
         using var other = new Session();
         var otherIo = new Fixture(other.Activate(io.Lease.Profile, "fixture", "lab", "pin"));

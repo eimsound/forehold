@@ -87,7 +87,13 @@ public sealed partial class Interactions
         io.Respond = r =>
         {
             calls.Add((r.Group, r.Version));
-            if (r.Operation != Operation.Discover) return Task.FromResult(Rows(Item("widget")));
+            if (r.Operation != Operation.Discover)
+            {
+                var row = Item("widget");
+                row.Columns["Name"] = row.Name;
+                row.Columns["Color"] = "indigo";
+                return Task.FromResult(Rows(row));
+            }
             var reply = Rows();
             if (r.Version == "") reply.GroupVersions.AddRange(["demo.test/v1", "multi.test/v1", "multi.test/v2"]);
             else if (r.Version == "v2") reply.State = State.Denied;
@@ -99,29 +105,121 @@ public sealed partial class Interactions
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
         Assert.Empty(calls);
-        ui.Click("section-ApiGroups");
-        Wait(ui, () => s.SidebarRows.Any(r => r.Api == "demo.test"));
+        ui.Focus("section-ApiGroups");
+        ui.Press(Fuju.Key.ArrowRight);
+        Wait(ui, () => Shell.FindEntry(s.SidebarRows, "group-demo.test") != null);
+        ui.RunAnimations();
         ui.Click("group-multi.test");
+        ui.RunAnimations();
         Assert.Single(calls);
-        ui.Click("version-multi.test/v2");
-        Wait(ui, () => s.SidebarRows.Any(r => r.Label.Contains(UiText.Words.PermissionDenied)));
+        ui.Focus("version-multi.test/v2");
+        ui.Press(Fuju.Key.ArrowRight);
+        Wait(ui, () => Shell.FindEntry(s.SidebarRows, "refresh-api-multi.test/v2")?.Label == UiText.Words.PermissionDenied);
         ui.Click("group-demo.test");
-        Wait(ui, () => s.SidebarRows.Any(r => r.Type?.Kind == "Widget"));
+        Wait(ui, () => Shell.FindEntry(s.SidebarRows, "nav-api-demo.test/v1/widgets") != null);
         ui.Click("group-demo.test");
         ui.Click("group-demo.test");
         ui.Click("api-groups");
         ui.Click("api-demo.test/v1");
-        ui.Click("api-Widget");
         Assert.Equal([("", ""), ("multi.test", "v2"), ("demo.test", "v1")], calls);
-        ui.Click("use-ns");
+        ui.Click("api-Widget");
         Idle(ui, s);
         Assert.Equal("widget", Assert.Single(s.KPage).Name);
+        ui.Within("k-table").FindByText("Color");
+        ui.Within("k-table").FindByText("indigo");
+        ui.Type("k-filter", "indigo");
+        Idle(ui, s);
+        Assert.Single(s.KPage);
         Assert.Equal(4, io.Reads);
         ui.Click("back");
         ui.Click("forward");
         Idle(ui, s);
-        Assert.Equal(5, io.Reads);
+        Assert.Equal(4, io.Reads);
         Assert.Equal("demo.test", s.View!.Type.Group);
+    }
+
+    [Fact]
+    public void EvictedDiscoveryWaitsForExplicitReopening()
+    {
+        using var session = new Session();
+        var io = Transport(session);
+        var versions = Enumerable.Range(1, 64).Select(i => $"v{i}").ToArray();
+        io.Respond = request =>
+        {
+            var reply = Rows();
+            if (request.Version == "")
+            {
+                reply.GroupVersions.Add("demo.test/v1");
+                reply.GroupVersions.AddRange(versions.Select(v => $"other.test/{v}"));
+            }
+            else if (request.Group == "demo.test")
+                reply.Resources.Add(new Resource { Name = "widgets", Kind = "Widget", Namespaced = true });
+            return Task.FromResult(reply);
+        };
+        using var ui = Mount(out var shell);
+        ui.Window.Resize(new Fuju.Size(1350, 1600), 1);
+        var browser = new ClusterBrowser(io, default, null, TimeProvider.System);
+        shell.ActivateBrowser(browser, "demo");
+        ui.RunAnimations();
+        bool Has(string key) => Shell.FindEntry(shell.SidebarRows, key) != null;
+        ui.Click("section-ApiGroups");
+        Wait(ui, () => Has("group-demo.test"));
+        ui.RunAnimations();
+        ui.Click("group-demo.test");
+        Wait(ui, () => Has("nav-api-demo.test/v1/widgets"));
+        ui.RunAnimations();
+
+        async Task FillDiscoveryCache()
+        {
+            foreach (var version in versions)
+                await browser.DiscoverAsync("other.test", version).ConfigureAwait(false);
+        }
+        var fill = FillDiscoveryCache();
+        Wait(ui, () => fill.IsCompleted);
+        Assert.True(fill.IsCompletedSuccessfully);
+        ui.Type("find-kind", "widget");
+        ui.Press(Fuju.Key.Escape);
+        ui.RunAnimations();
+        Assert.False(Has("nav-api-demo.test/v1/widgets"));
+        Assert.Equal(66, io.Reads);
+        ui.Click("group-demo.test");
+        ui.RunAnimations();
+        ui.Click("group-demo.test");
+        Wait(ui, () => Has("nav-api-demo.test/v1/widgets"));
+        Assert.Equal(67, io.Reads);
+    }
+
+    [Fact]
+    public void WorkloadNetworkReactsWhenLoadedPodsExpire()
+    {
+        using var session = new Session();
+        var io = Transport(session);
+        io.Respond = request => Task.FromResult(Data(request));
+        var clock = new TestTime();
+        using var ui = Mount(out var shell);
+        shell.ActivateBrowser(new ClusterBrowser(io, default, null, clock), "demo");
+        ui.RunUntilIdle();
+        ui.Click("nav-Deployment");
+        Idle(ui, shell);
+        ui.Click(ui.FindByText("release"));
+        ui.Click("related-Children");
+        ui.Click("load-ReplicaSets");
+        Idle(ui, shell);
+        ui.Click("load-Pods");
+        Idle(ui, shell);
+        ui.Click("related-Network");
+        ui.Expect("related-view-children").IsAbsent();
+        ui.ExpectText(Expected("Slices linked by Pod UID.", "按 Pod UID 关联 EndpointSlice。")).IsVisible();
+        clock.Ticks = 31;
+        shell.AgeVersion++;
+        ui.RunUntilIdle();
+        ui.Expect("load-Slices").IsDisabled();
+        ui.Expect("related-view-children").IsVisible();
+        ui.ExpectText(Expected("Load Pods in Children first. Slices must reference their UIDs.",
+            "请先在下属中读取 Pod。切片需引用其 UID。")).IsVisible();
+        ui.Click("related-view-children");
+        Assert.Equal(SummaryTab.Children, shell.SummarySection);
+        Assert.Equal(3, io.Reads);
     }
 
     [Fact]
@@ -133,29 +231,45 @@ public sealed partial class Interactions
         using var ui = Mount(out var s);
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
-        ui.Click("nav-Deployment");
+        ui.Click("namespace");
         ui.Click("all-ns");
+        ui.Click("nav-Deployment");
         Idle(ui, s);
         ui.Type("k-filter", "rel");
         Idle(ui, s);
         ui.Click(ui.FindByText("release"));
-        ui.Click("related-Children");
-        Assert.Equal(1, io.Reads);
+        ui.Expect("k-Scale").IsDisabled();
+        ui.Expect("k-Forward").IsDisabled();
+        ui.Expect("aggregate-logs").IsDisabled();
+        ui.Expect("rollout").IsDisabled();
+        ui.Click("related-Network");
+        ui.Expect("load-Slices").IsDisabled();
+        ui.Click("related-view-children");
+        Assert.Equal(SummaryTab.Children, s.SummarySection);
+        Assert.Equal(2, io.Reads);
         ui.Click("load-ReplicaSets");
         Idle(ui, s);
         Assert.Equal("blue", Assert.Single(s.Related[Relation.ReplicaSets].Value!).Id.Name);
-        Assert.Equal(2, io.Reads);
+        Assert.Equal(3, io.Reads);
         ui.Click("load-Pods");
         Idle(ui, s);
         Assert.True(Assert.Single(s.Related[Relation.Pods].Value!).Issue);
-        Assert.Equal(3, io.Reads);
-        ui.Click("toggle-blue");
+        Assert.Equal(4, io.Reads);
+        var list = ui.FindByTestId("related-list");
+        var toggle = ui.FindByTestId("toggle-blue");
+        ui.Click(toggle);
+        ui.RunAnimations();
         ui.Expect("jump-Pod-broken").IsAbsent();
-        ui.Click("toggle-blue");
+        Assert.Same(list, ui.FindByTestId("related-list"));
+        Assert.Same(toggle, ui.FindByTestId("toggle-blue"));
+        ui.Click(toggle);
+        ui.RunAnimations();
         ui.Expect("jump-Pod-broken").IsVisible();
-        Assert.Equal(3, io.Reads);
+        Assert.Equal(4, io.Reads);
         Shot(ui, "children");
         ui.Click("related-Network");
+        ui.Expect("related-view-children").IsAbsent();
+        ui.Expect("load-Slices").IsEnabled();
         ui.Click("load-Slices");
         Idle(ui, s);
         Assert.Equal("slice", Assert.Single(s.Related[Relation.Slices].Value!).Id.Name);
@@ -164,7 +278,7 @@ public sealed partial class Interactions
         Idle(ui, s);
         Assert.Equal("broken", s.CurrentItem!.Uid);
         Assert.Equal("demo", s.View!.Namespace);
-        Assert.Equal(5, io.Reads);
+        Assert.Equal(6, io.Reads);
         ui.Click("back");
         Idle(ui, s);
         Assert.Equal("release", s.CurrentItem!.Uid);
@@ -172,7 +286,7 @@ public sealed partial class Interactions
         Assert.Equal(ResourceView.All, s.View!.Namespace);
         Assert.Equal(SummaryTab.Children, s.SummarySection);
         Assert.Empty(s.Related);
-        Assert.Equal(6, io.Reads);
+        Assert.Equal(7, io.Reads);
         ui.Click("forward");
         Idle(ui, s);
         Assert.Equal("broken", s.CurrentItem!.Uid);
@@ -190,7 +304,7 @@ public sealed partial class Interactions
         Idle(ui, s);
         Assert.Null(s.CurrentItem);
         Assert.Equal(UiText.Words.Reselect, s.Error);
-        Assert.Equal(9, io.Reads);
+        Assert.Equal(10, io.Reads);
     }
 
     [EnvFact]
@@ -200,9 +314,8 @@ public sealed partial class Interactions
             Environment.GetEnvironmentVariable("FOREHOLD_LIMITED_CONTEXT")!);
         Files.Change(null, profile);
         using var ui = Mount(out var s);
-        ui.Click("connect");
         Wait(ui, () => !s.Connecting);
-        ui.Click("nav-Service");
+        ChooseKind(ui, "Service");
         Idle(ui, s);
         ui.Click(ui.FindByText("web"));
         ui.Click("related-Network");
@@ -221,7 +334,7 @@ public sealed partial class Interactions
         ui.Click("load-Events");
         Idle(ui, s);
         Assert.Equal(State.Ok, s.Related[Relation.Events].State);
-        ui.Click("workspace-close-1");
+        RetireOnlyWorkspace(ui);
     }
 
     [Fact]
@@ -233,8 +346,7 @@ public sealed partial class Interactions
         using var ui = Mount(out var s);
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
-        ui.Click("nav-Service");
-        ui.Click("use-ns");
+        ChooseKind(ui, "Service");
         Idle(ui, s);
         ui.Click(ui.FindByText("front"));
         ui.Click("related-Network");
@@ -284,7 +396,6 @@ public sealed partial class Interactions
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
         ui.Click("nav-Pod");
-        ui.Click("use-ns");
         Idle(ui, s);
         ui.Click(ui.FindByText(UiText.Words.Restarts));
         Idle(ui, s);

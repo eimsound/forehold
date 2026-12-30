@@ -21,7 +21,8 @@ internal sealed partial class Shell
 
     void ShowCompose(ResourceRow row, bool failed, bool rebuild, bool importing = false)
     {
-        if (!IsActiveWorkspace || Saving || Area != Section.Projects || Screen != Surface.Workspace ||
+        if (!IsActiveWorkspace || Saving || Screen != Surface.Workspace ||
+            !(Area == Section.Projects || Area == Section.Containers && !importing && row.Entries != null && Page.Contains(row)) ||
             Engine is not { } engine || WindowHost is not { } host || ComposeSupport is not { } access ||
             (importing ? !access.Import || Loading : !ReferenceEquals(Selected, row))) return;
 
@@ -58,7 +59,7 @@ internal sealed partial class Shell
     }
 
     internal sealed partial class ComposeDialog(Shell shell, Connections.SessionLease lease, ResourceRow row,
-        bool hasFailures, bool rebuild, bool importing, Scope owner, IComposeHost host) : Component
+        bool hasFailures, bool rebuild, bool importing, Scope owner, IComposeHost host) : ModalDialog
     {
         enum Stage { Setup, Review, Edit, Actions, Impact, Deploy }
         [State] private partial Stage Page { get; set; }
@@ -82,7 +83,8 @@ internal sealed partial class Shell
         internal CodeDocument Draft { get; private set; } = null!;
 
         readonly ResourceRow? selection = importing ? shell.Selected : row;
-        bool Current => !revoked && IsMounted && host.Current && shell.IsActiveWorkspace && (shell.NativeLease == lease || shell.Area == Section.Projects) &&
+        readonly Section origin = shell.Area;
+        bool Current => !revoked && IsMounted && host.Current && shell.IsActiveWorkspace && (shell.NativeLease == lease || shell.Area == origin) &&
             shell.Screen == Surface.Workspace && shell.ActivityLease == lease &&
             SameConnection(shell.Target, lease.Profile) && ReferenceEquals(shell.Selected, selection) &&
             !lease.Lifetime.IsCancellationRequested;
@@ -92,20 +94,24 @@ internal sealed partial class Shell
             if (!Current) throw new OperationCanceledException();
         }
 
-        protected override void OnUnmount()
+        protected override void OnRelease()
         {
             revoked = true;
             _ = work?.CancelAsync();
             expiration.Dispose();
             EndActions();
-            host.Dispose();
             if (Draft != null) Draft.TextChanged -= DraftChanged;
             shell.Saving = false;
+        }
+
+        protected override void OnUnmount()
+        {
             base.OnUnmount();
+            host.Dispose();
             owner.Dispose();
         }
 
-        void Close() => WindowHost?.RemoveOverlay(this);
+        void Close() => CloseOverlay();
 
         Node CancelButton()
         {
@@ -205,9 +211,8 @@ internal sealed partial class Shell
 
             var local = host is IComposeFiles;
             return Column(ScrollView(Column(
-                    Show(() => local, () => Title(importing ? ImportTitle : Words.ChooseComposeProject)),
-                    Text(ActionText("Enter paths on the execution host. Separate ordered YAML files, env files and profiles with commas.",
-                        "请输入执行主机上的路径。多个 YAML 文件、环境文件和配置档按顺序用逗号分隔。")).Wrap().Color(Muted),
+                    Show(() => local, () => Text(ActionText("Enter paths on the execution host. Separate ordered YAML files, env files and profiles with commas.",
+                        "请输入执行主机上的路径。多个 YAML 文件、环境文件和配置档按顺序用逗号分隔。")).Wrap().Color(Muted)),
                     TextField(() => Project, s => Project = s).Header(Words.ConfirmProjectName).Placeholder(importing ? "my-project" : Words.ProjectNameHint)
                         .MaxLength(255).AlignSelf(Align.Stretch).TestId("yaml-project"),
                     Show(() => local, () => Column(
@@ -218,7 +223,7 @@ internal sealed partial class Shell
                             DirectoryPath = Path.GetDirectoryName(EditPath) ?? "";
                         }, "yaml-file", yaml: true),
                         Dynamic(() => ComposePaths.Split(SelectedPath) is { Length: > 1 } paths
-                            ? ComboBox(() => EditPath, value => EditPath = value, paths)
+                            ? OpaqueComboBox(() => EditPath, value => EditPath = value, paths)
                                 .AccessibleName(Words.Edit).TestId("yaml-selected") : Row()),
                         PathRow(Words.ProjectFolder, () => DirectoryPath, s => DirectoryPath = s, "yaml-folder", folder: true),
                         PathRow(Words.EnvironmentFile,
@@ -226,7 +231,7 @@ internal sealed partial class Shell
                         PathRow(lease.Profile.Target is Connections.SocketTarget { Kind: Connections.SocketKind.Containerd } ? "nerdctl" : ApiName(lease.Profile) + " CLI", () => DockerPath, s => DockerPath = s, "yaml-cli"),
                         TextField(() => Profiles, s => Profiles = s).Header(Words.OptionalProfiles)
                             .MaxLength(32768).AlignSelf(Align.Stretch).TestId("yaml-profiles")).Gap(13)))
-                .Gap(13).Padding(12).Enabled(() => Busy == "")).Grow(),
+                .Gap(13).Padding(0, 10).Enabled(() => Busy == "")).Grow(),
                 Row(Result(), AccentButton(Words.VerifyEngineIdentity, Verify).Enabled(() => Busy == "" && CanVerify).TestId("yaml-verify"))
                 .Gap(12).AlignItems(Align.Center)).Grow();
         }
@@ -263,12 +268,12 @@ internal sealed partial class Shell
                     : "";
                 return $"{shell.ConnectionLabel(lease)}{ns}  /  {(importing ? ImportTitle : row.Id)}  ·  {lease.Profile.LocalPath}";
             }
-            return Column(Column(
+            return DialogSurface(Column(
                     Row(Text(() => DialogTitle).FontSize(20).FontWeight(600).Grow(),
                         ActionIcon(I.Dismiss20Regular, Words.CloseYAML, RequestClose).TestId("yaml-close"))
                         .AlignItems(Align.Center),
                     Text(Connection).FontSize(12).Color(Muted).MaxLines(1),
-                    Dynamic(() => Page switch
+                    Dynamic(() => PageEntrance(Page switch
                     {
                         Stage.Setup => Setup(),
                         Stage.Review => ReviewFiles(),
@@ -276,12 +281,11 @@ internal sealed partial class Shell
                         Stage.Impact => ImpactPane(),
                         Stage.Deploy => DeploymentPane(),
                         _ => EditorPane()
-                    }))
+                    })))
                     .Width(() => Math.Min(960, window.Size.Width * .94f)).Height(() => Math.Min(760, window.Size.Height * .9f))
                     .Padding(24, 20).Gap(10).Background(Paper).CornerRadius(9).FontSize(13))
-                .AlignItems(Align.Center).Justify(Justify.Center).Background(Color.Hex(0x000000).WithAlpha(.4f))
                 .Provide(UiLocale.Key, UiText.Locale)
-                .FocusScope(contain: true).AccessibleName(Words.ComposeDialog)
+                .AccessibleName(Words.ComposeDialog)
                 .Semantics(s => s.Role(SemanticRole.Dialog).Modal())
                 .Shortcut(new(Key.Escape), RequestClose)
                 .Shortcut(new(Key.FromNamed(NamedKey.F8)), () => _ = Diagnose())

@@ -131,6 +131,8 @@ internal sealed partial class Shell
     [State] internal partial LogTab[] LogTabs { get; set; } = [];
     [State] internal partial LogTab? ActiveLog { get; set; }
     [State] internal partial bool LogsCollapsed { get; set; }
+    [State] private partial bool LogsMaximized { get; set; }
+    bool DockMaximized => LogsMaximized && !LogsCollapsed && ActiveLog != null && Screen == Surface.Workspace;
     [State] internal partial float LogsHeight { get; set; } = 280;
     [State] internal partial ResourceRow? PickingLogs { get; set; }
     CancellationTokenRegistration logExpiry;
@@ -151,6 +153,7 @@ internal sealed partial class Shell
         if (reviewingTerminal is { } review) RetireTerminal(review);
         foreach (var tab in LogTabs) ReleaseTab(tab);
         ActiveLog = null;
+        LogsMaximized = false;
         LogTabs = [];
     }
 
@@ -159,9 +162,11 @@ internal sealed partial class Shell
         int index = Array.IndexOf(LogTabs, tab);
         if (index < 0) return;
         if (LogTabs.Length == 1) { CloseLogs(); return; }
+        // Use TabView's neighbour even when the strip is offscreen. The
+        // selected key stays valid throughout removal, including a collapsed dock.
+        if (ActiveLog == tab) ActivateLog(LogTabs[index + 1 < LogTabs.Length ? index + 1 : index - 1], LogsCollapsed);
         ReleaseTab(tab);
         LogTabs = LogTabs.Where(t => t != tab).ToArray();
-        if (ActiveLog == tab) ActivateLog(LogTabs[Math.Max(0, index - 1)], LogsCollapsed);
     }
 
     bool Attached(LogTab tab) => IsMounted && LogTabs.Contains(tab) &&

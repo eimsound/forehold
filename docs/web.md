@@ -6,7 +6,7 @@ Use the desktop interface in a recent browser with WebAssembly and either WebGL 
 
 1. Open the HTTPS address from your administrator on a trusted network. For a self-signed certificate, compare its SHA-256 fingerprint with the administrator's copy over a trusted channel. Stop if they differ. If the browser blocks the certificate, ask for a trusted one.
 2. Sign in with the single deployment password. **The login provides the service account’s full access.**
-3. Add or select a connection, check the server-side endpoint and choose **Connect**. Reads, writes, streams and terminals are available as supported by the target. Disabled controls explain missing tools, permissions or state.
+3. Check the server-side endpoint before adding or selecting a connection. Reads, writes, streams and terminals are available as supported by the target. Disabled controls explain missing tools, permissions or state.
 4. **Settings → General → Confirm changes** is on by default. Confirmation binds to the session generation and full target ID or UID. Turning it off removes the extra prompt.
 
 **Your login expires seven days after sign-in or the last successful renewal.** After a 15-minute cooldown, the next successful login check or workspace POST rotates the browser cookie and renews your login. WebSocket traffic alone, failed HTTP requests and requests during the cooldown leave the expiry unchanged.
@@ -19,11 +19,11 @@ The interface follows the browser language and falls back to English. Choose Eng
 
 ## Workspace tabs
 
-Right-click a connection in the left rail and choose **Open separately** to keep the current workspace running. Use **+** beside command search to open the same profile again. A page holds up to **six workspaces**. Each starts disconnected. Switching from a connected cluster to another cluster opens or reuses its workspace. Other direct profile changes replace the current session and clear its dock.
+Right-click a connection in the left rail and choose **Open separately** to keep the current workspace running. Use **+** beside command search to open the same profile again. A page holds up to **six workspaces**. Selecting an engine or cluster connects it and restores its last page. Switching from a connected cluster to another cluster opens or reuses its workspace. Other direct profile changes replace the current session and clear its dock.
 
 - Click a numbered tab or press **Ctrl+Page Up** or **Ctrl+Page Down** if the browser allows it. Check the active target before acting. Each workspace keeps its history, filters, tasks, dock and forwards. Live logs can keep collecting out of sight. After 30 seconds away, Forehold pauses that workspace’s Kubernetes watch. Returning resumes it from the last applied version. Restart metrics sampling manually when you return.
 - Each dock holds **eight tabs** shared by logs and terminals. Each workspace can have **four Web streams**, including pending connections and the active Kubernetes list watch. A project with four live replicas uses all four. Collapsing the dock keeps sessions open. Close unused tabs to release them.
-- Finish saves and check running forwards before closing a workspace. Use **×** on its tab or in the status bar for the last workspace. **Cancel** keeps the forwards running. **Stop and continue** asks the owners to stop the listed forwards. Check the owning workspace if a stop is unconfirmed.
+- Finish saves and check running forwards before closing a workspace. Use **×** on its tab. **Cancel** keeps the forwards running. **Stop and continue** asks the owners to stop the listed forwards. Check the owning workspace if a stop is unconfirmed.
 
 In **Settings → Connections**, edit a Kubernetes connection to set an [alias and avatar](avatars.md). Choose **Automatic**, a built-in icon or a local image. The picture stays on your device. Changes apply across this page until reload or sign-out. Changing an alias or avatar keeps sessions and forwards active. Check the underlying endpoint and identity before making changes.
 

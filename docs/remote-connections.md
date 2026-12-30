@@ -2,7 +2,7 @@
 
 Click **+** to open **Add connection**. Web connects from the service host.
 
-- **Engines & clusters** — For a direct connection choose **Docker** or **Podman**. Enter a **Connection name** and the absolute **Unix socket path** on this computer. Choose **Save**, then **Connect**.
+- **Engines & clusters** — For a direct connection choose **Docker** or **Podman**. Enter a **Connection name** and the absolute **Unix socket path** on this computer. Choose **Save** to connect.
 - **Connect by product** — Choose the product that exposes your VM’s endpoint. Check which API your instance actually serves.
 - **Transport & import** — Choose **SSH**, **Mutual TLS** or **Named pipe** to enter a destination, or **Import JSON** to review a saved connection.
 
@@ -28,13 +28,13 @@ For a Docker or Podman VM connection, start the VM yourself and check **Instance
 - For **Import JSON**, choose **Docker context** or **Podman**, enter the absolute path to one trusted local metadata file and select **Preview**. Use Docker context `meta.json` or a context inspect JSON array, or Podman `podman-connections.json` or a connection list JSON array. Use a regular local file up to 2 MiB with at most 1,024 entries. Never supply a registry login file. A malformed entry can prevent preview of the whole file.
 - Select one entry and check its original name and address. For TCP (explicit port required) or HTTPS, supply the three absolute PEM paths or leave them all blank to save a disconnected reference. Edit it to supply the files before connecting. A TLS directory hint does not select files. Replace entries that disable certificate verification.
 
-For product, transport and imported profiles, **Display name** is optional. Choose **Save**, then select the profile. The rail groups **K8s** first, then **Engines** and **Nodes**. Right-click a connection or open **Settings → Connections** to rename, replace or remove it. Changing display metadata keeps active sessions running. Removal leaves the source files and engine untouched.
+For product, transport and imported profiles, **Display name** is optional. Check the endpoint before saving a new profile. Forehold connects automatically. The rail groups **K8s** first, then **Engines** and **Nodes**. Right-click a connection or open **Settings → Connections** to rename, replace or remove it. Changing display metadata keeps active sessions running. Removal leaves the source files and engine untouched.
 
 ## Review the destination
 
 1. Verify the displayed Docker or Podman API. For a trusted Docker context or Podman connection, check the saved endpoint as well as the name. The profile captures the selected entry. Changing the default context will leave it unchanged.
 2. Check the host, user, port, socket and any identity or certificate paths before connecting. Keep those files in trusted local directories. A profile stores references. It cannot protect files from replacement. Keep secrets out of names and addresses.
-3. Choose **Connect** to load inventory. Recheck the endpoint if a VM is rebuilt or its runtime changes.
+3. Selecting the engine loads its inventory. If the connection fails, choose **Retry** or **Edit**. Recheck the endpoint if a VM is rebuilt or its runtime changes.
 
 ## Engine operations and peer verification
 
@@ -55,7 +55,7 @@ Forehold calls the execution host’s `ssh`. Check its config, aliases, jump hos
 
 点击「+」打开「添加连接」。网页版从服务主机连接。
 
-- **引擎与集群**　直连时选择「Docker」或「Podman」，填写「连接名称」和本机的「Unix 套接字路径」（绝对路径）。点击「保存」，再点「连接」。
+- **引擎与集群**　直连时选择「Docker」或「Podman」，填写「连接名称」和本机的「Unix 套接字路径」（绝对路径）。核对后点击「保存」即可连接。
 - **按产品连接**　选择提供虚拟机端点的产品，核对该实例实际提供的 API。
 - **连接方式与导入**　选择「SSH」「双向 TLS」或「命名管道」填写目标，也可选择「导入 JSON」核对已有连接。
 
@@ -81,13 +81,13 @@ Forehold calls the execution host’s `ssh`. Check its config, aliases, jump hos
 - 选择「导入 JSON」，选择「Docker context」或「Podman」，填写可信本机元数据文件的绝对路径后点击「预览」。可使用 Docker 上下文的 `meta.json` 或 context inspect 的 JSON 数组，也可使用 Podman 的 `podman-connections.json` 或连接列表 JSON 数组。请使用不超过 2 MiB 的普通本机文件，最多 1,024 项。请勿提供镜像仓库登录文件。单项格式错误可能导致整个文件无法预览。
 - 选择一项，核对原名和地址。TCP（须指定端口）或 HTTPS 需填写三个 PEM 文件的绝对路径，也可全部留空保存，连接前再编辑补全。不会根据 TLS 目录提示自动选取文件。请替换跳过证书验证的条目。
 
-按产品、连接方式或导入添加档案时，「显示名称」可留空。点击「保存」，再选中档案。侧栏依次列出集群、引擎和诊断。右键点击连接，或打开「设置 → 连接」，可改名、更换引用或移除。修改显示信息不会中断已有会话。移除档案会保留源文件和引擎。
+按产品、连接方式或导入添加档案时，「显示名称」可留空。保存新档案前请核对目标，保存后会自动连接。侧栏依次列出集群、引擎和诊断。右键点击连接，或打开「设置 → 连接」，可改名、更换引用或移除。修改显示信息不会中断已有会话。移除档案会保留源文件和引擎。
 
 ## 核对目标
 
 1. 核对显示的 Docker 或 Podman API。从可信的 Docker 上下文或 Podman 连接导入时，同时核对名称和端点。档案保存选中项的快照，切换默认上下文不会改变档案。
 2. 连接前核对主机、用户、端口、套接字以及身份文件和证书的路径。档案只保存引用，无法防止文件被替换。请使用可信的本机目录，名称和地址中不要填写密钥或密码。
-3. 点击「连接」加载清单。虚拟机重建或切换运行时时，请重新核对端点。
+3. 选中引擎会自动加载清单。连接失败时可选择「重试」或「编辑」。虚拟机重建或切换运行时时，请重新核对端点。
 
 ## 引擎操作与对端验证
 

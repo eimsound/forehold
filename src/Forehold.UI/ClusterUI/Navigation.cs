@@ -1,3 +1,4 @@
+using Forehold.Connections;
 using Forehold.Desktop.Cluster;
 using Group = Forehold.Desktop.Cluster.Section;
 
@@ -5,16 +6,20 @@ namespace Forehold.Desktop;
 
 internal sealed partial class Shell
 {
-    internal sealed record NavEntry(string Label, VectorPath Icon, ResourceType? Type = null, Group? Header = null,
-        string? Api = null, string? ApiVersion = null, int Depth = 0, string? Hint = null);
+    internal sealed record NavEntry(string Key, string Label, VectorPath Icon, ResourceType? Type = null,
+        string? Hint = null, NavEntry[]? Children = null, Action? Load = null, Action? Invoke = null,
+        Func<string>? Status = null, ApiOption? Option = null);
+    NavigationViewNode? sidebar;
     sealed record RouteTarget(string Namespace, string Name, string Uid);
     sealed record Location(ResourceType? Type, string Scope, string Filter = "", int Start = 0,
         RouteTarget? Target = null, SummaryTab Tab = SummaryTab.Facts)
     {
         internal TableViewSort Order { get; init; } = TableViewSort.None;
+        internal bool IssuesOnly { get; init; }
+        internal string? Schema { get; init; }
     }
     readonly List<Location> routes = [new(null, "")];
-    readonly HashSet<Group> collapsed = [Group.ApiGroups];
+    [State] private partial string KindQuery { get; set; } = "";
     [State] internal partial NavEntry[] SidebarRows { get; set; } = [];
     [State] internal partial ResourceView? View { get; set; }
     [State] internal partial bool Picking { get; set; }
@@ -32,6 +37,7 @@ internal sealed partial class Shell
         View = null;
         PendingType = null;
         ScopeName = NamespaceDraft = "";
+        KindQuery = "";
         SidebarRows = [];
         ResetOverview();
         nodeAccess = null;
@@ -45,7 +51,7 @@ internal sealed partial class Shell
     {
         if (cluster != null && Browser == null) { Disconnect(); return true; }
         if (Picking) { Picking = false; PendingType = null; }
-        else if (Discovering) Discovering = false;
+        else if (Discovering) CloseDiscovery();
         else if (CurrentItem is { } item)
         {
             ClearObject();
@@ -58,9 +64,10 @@ internal sealed partial class Shell
 
     Location Here()
     {
-        if (Loading || Filtering) return routes[Position] with { Filter = Query, Order = Sort };
+        if (Loading || Filtering) return routes[Position] with { Filter = Query, Order = Sort, IssuesOnly = IssuesOnly, Schema = columnSchema };
         var id = CurrentItem is { Uid.Length: > 0 } item ? new RouteTarget(item.Namespace, item.Name, item.Uid) : null;
-        return new(View?.Type, ScopeName, Query, Offset, id, SummarySection) { Order = Sort };
+        return new(View?.Type, ScopeName, Query, Offset, id, SummarySection)
+            { Order = Sort, IssuesOnly = IssuesOnly, Schema = columnSchema };
     }
 
     void Push(Location next)
@@ -112,15 +119,12 @@ internal sealed partial class Shell
         if (!IsActiveWorkspace || Browser is not { } owner || !Live(owner) || Saving) return;
         var type = destination.Type;
         var scope = destination.Scope;
+        LogsMaximized = false;
         Screen = Surface.Workspace;
         Discovering = false;
-#if FOREHOLD_WEB
-
-#endif
         if (type?.Namespaced == true && scope == "")
         {
-            PendingType = type;
-            Picking = true;
+            OpenNamespaces(type);
             return;
         }
         Picking = false;
@@ -151,39 +155,30 @@ internal sealed partial class Shell
         else LeaveOverview();
         ScopeName = scope;
         if (View == next && next != null && !Loading && !Filtering && Query == destination.Filter &&
-            Sort.Equals(destination.Order) && Snapshot is { IsCurrent: true })
+            IssuesOnly == destination.IssuesOnly && Sort.Equals(destination.Order) && Snapshot is { IsCurrent: true })
         {
+            RememberPage();
             RestorePage(destination);
             return;
         }
         ResetTable();
         View = next;
+        RememberPage();
         Query = destination.Filter;
+        IssuesOnly = destination.IssuesOnly;
         Sort = destination.Order;
         if (next != null) _ = ReadRows(false, destination);
+        else if (Review != null) _ = LoadOverview();
     }
 
-    static string ResourceName(ResourceType t) => t.Generation != null ? t.Kind : t.Kind switch
+    static string ResourceName(ResourceType t) => t.Gvr switch
     {
-        "Pod" => Words.NavPod,
-        "Namespace" => Words.NavNamespace,
-        "Node" => Words.NavNode,
-        "Deployment" => Words.NavDeployment,
-        "Job" => Words.NavJob,
-        "CronJob" => Words.NavCronJob,
-        "Service" => Words.NavService,
-        "EndpointSlice" => Words.NavEndpointSlice,
-        "Secret" => Words.NavSecret,
-        "ConfigMap" => Words.NavConfigMap,
-        "Ingress" => Words.NavIngress,
-        "ReplicaSet" => Words.NavReplicaSet,
-        "DaemonSet" => Words.NavDaemonSet,
-        "StatefulSet" => Words.NavStatefulSet,
-        "PodMetrics" => Words.NavPodMetrics,
-        "NodeMetrics" => Words.NavNodeMetrics,
-        "Event" => Words.Events,
-        "HorizontalPodAutoscaler" => "HPA", "PersistentVolumeClaim" => "PVC",
-        "CustomResourceDefinition" => "CRD", _ => t.Kind
+        ("", "v1", "namespaces") => Words.NavNamespace,
+        ("", "v1", "nodes") => Words.NavNode,
+        ("metrics.k8s.io", "v1beta1", "pods") => Words.NavPodMetrics,
+        ("metrics.k8s.io", "v1beta1", "nodes") => Words.NavNodeMetrics,
+        ("" or "events.k8s.io", "v1", "events") => Words.Events,
+        _ => t.Kind
     };
 
     static VectorPath ResourceIcon(ResourceType t) => t.Kind switch
@@ -198,53 +193,155 @@ internal sealed partial class Shell
         "CronJob" => I.CalendarClock20Regular, _ => I.CubeMultiple20Regular
     };
 
+    static string ResourceKey(ResourceType? type) => type?.Generation == null
+        ? $"nav-{type?.Kind ?? "overview"}" : $"nav-api-{type.GroupVersion}/{type.Resource}";
+
+    static NavEntry ResourceEntry(ResourceType type) => new(ResourceKey(type),
+        type.Generation == null ? ResourceName(type) : type.Kind, ResourceIcon(type), type, $"{type.GroupVersion}/{type.Resource}");
+
     void BuildSidebar()
     {
-        List<NavEntry> rows = [];
+        var overview = new NavEntry("nav-overview", Words.Overview, I.Home20Regular);
+        var query = KindQuery.Trim();
+        if (query.Length > 0)
+        {
+            // Searching collapsed sections and the discovery cache never opens a branch.
+            bool Match(string value) => value.Contains(query, StringComparison.OrdinalIgnoreCase);
+            var types = ResourceType.BuiltIns.Concat(apiTypes.Values
+                .Where(observation => observation.IsCurrent && observation.Value != null)
+                .SelectMany(observation => observation.Value!));
+            List<NavEntry> found = [];
+            if (Match(Words.Overview)) found.Add(overview);
+            foreach (var t in types.DistinctBy(t => t.Gvr))
+                if (Match(ResourceName(t)) || Match(t.Kind) || Match(t.Resource) || Match(t.GroupVersion))
+                    found.Add(ResourceEntry(t));
+            SidebarRows = [.. found];
+            return;
+        }
+        List<NavEntry> sections = [];
         foreach (var group in ResourceType.BuiltIns.GroupBy(t => t.Section))
         {
-            var label = group.Key switch
+            var (label, icon) = group.Key switch
             {
-                Group.Cluster => Words.Cluster, Group.Workloads => Words.Workloads, Group.Network => Words.Network,
-                Group.Configuration => Words.Configuration, Group.Storage => Words.Storage, Group.Metrics => Words.Metrics, _ => Words.CustomResources
+                Group.Cluster => (Words.Cluster, I.Server20Regular),
+                Group.Workloads => (Words.Workloads, I.Rocket20Regular),
+                Group.Network => (Words.Network, I.VirtualNetwork20Regular),
+                Group.Configuration => (Words.Configuration, I.DocumentText20Regular),
+                Group.Storage => (Words.Storage, I.HardDrive20Regular),
+                Group.Metrics => (Words.Metrics, I.Pulse20Regular),
+                _ => (Words.CustomResources, I.CubeMultiple20Regular)
             };
-            var closed = collapsed.Contains(group.Key);
-            rows.Add(new(label, closed ? I.ChevronRight20Regular : I.ChevronDown20Regular, Header: group.Key));
-            if (closed) continue;
-            if (group.Key == Group.Cluster) rows.Add(new(Words.Overview, I.Home20Regular));
-            rows.AddRange(group.Select(t => new NavEntry(ResourceName(t), ResourceIcon(t), t)));
-            if (group.Key == Group.ApiGroups) AddApiRows(rows);
+            List<NavEntry> children = [];
+            if (group.Key == Group.Cluster) children.Add(overview);
+            children.AddRange(group.Select(ResourceEntry));
+            if (group.Key == Group.ApiGroups) AddApiRows(children);
+            sections.Add(new($"section-{group.Key}", label, icon, Children: [.. children],
+                Load: group.Key == Group.ApiGroups ? DiscoveryRequest(null, null) : null));
         }
-        SidebarRows = [.. rows];
+        SidebarRows = [.. sections];
     }
 
-    Node SidebarItem(NavEntry entry)
+    internal static NavEntry? FindEntry(IEnumerable<NavEntry> rows, string key)
     {
-        if (entry.Api != null && entry.Type == null) return ApiBranch(entry);
-        if (entry.Header is { } key)
-            return Hit(Row(Glyph(entry.Icon, 13), Caption(entry.Label)).Gap(6).Padding(6, 0)
-                .AlignItems(Align.Center).Height(32), () =>
-                {
-                    if (!collapsed.Remove(key)) collapsed.Add(key);
-                    else if (key == Group.ApiGroups) _ = ExpandApi();
-                    BuildSidebar();
-                }).TestId($"section-{key}");
-        var type = entry.Type;
-        bool Active() => View?.Type.Gvr == type?.Gvr;
-        return Hit(Row(Row().Width(3).Height(19).CornerRadius(2).Background(() => Active() ? Blue : ClearFill),
-            Glyph(entry.Icon, 16), Text(entry.Label).Grow().MaxLines(1),
-            Text(() => Active() && Snapshot?.Value is { } page ? page.Items.Length.ToString() : "").Color(Muted))
-            .Height(32).Gap(8).Padding(start: entry.Depth * 12, end: 10).AlignItems(Align.Center).CornerRadius(5)
-            .Background(() => Active() ? ThemeColors.HoverFill : ClearFill), () => Go(type))
-            .ToolTip(entry.Hint ?? type?.Kind ?? entry.Label).TestId(entry.Api == null ? "nav-" + (type?.Kind ?? "overview")
-                : $"nav-api-{type!.GroupVersion}/{type.Resource}");
+        foreach (var row in rows)
+        {
+            if (row.Key == key) return row;
+            if (row.Children != null && FindEntry(row.Children, key) is { } match) return match;
+        }
+        return null;
     }
 
-    Node ClusterSidebar() => Show(() => Discovering, DiscoveryPanel, () => Column(
-        SidebarList(),
-        HRule(), Hit(Row(Glyph(I.CubeMultiple20Regular), Title(Words.APIGroupsCRDs).Grow(), Glyph(I.ChevronRight20Regular, 14))
-            .Height(38).Gap(8).Padding(8, 0).AlignItems(Align.Center), () => _ = ShowGroups()).TestId("api-groups"))
-            .Padding(6, 0).Grow());
+    void SelectKind(ResourceType? type)
+    {
+        if (View?.Type.Gvr != type?.Gvr) Go(type);
+        else if (KindQuery.Length > 0) RevealType(type);
+        // Enter in the search field bypasses the item's native overlay dismissal.
+        if (sidebar is { DisplayMode: not NavigationViewDisplayMode.Expanded } tree)
+            tree.IsPaneOpen = false;
+    }
+
+    void FilterKinds(string query)
+    {
+        KindQuery = query;
+        BuildSidebar();
+        if (query.Trim().Length == 0) window.Post(RevealActive);
+    }
+
+    Node KindSearch() => Column(
+        Row(TextField(() => KindQuery, FilterKinds).MaxLength(128)
+                .Placeholder(LocalText("Find a resource type", "搜索资源类型"))
+                .AccessibleName(LocalText("Find a resource type", "搜索资源类型"))
+                .OnKeyDown(e =>
+                {
+                    if (e.Modifiers != KeyModifiers.None) return;
+                    if (e.Key == Key.ArrowDown && SidebarRows.Length > 0)
+                    {
+                        e.Handled = window.MoveFocus();
+                        return;
+                    }
+                    if (KindQuery.Length == 0) return;
+                    if (e.Matches(new(Key.Escape))) FilterKinds("");
+                    else if (e.Matches(new(Key.Enter)) && KindQuery.Trim().Length > 0 && SidebarRows.Length > 0)
+                        SelectKind(SidebarRows[0].Type);
+                    else return;
+                    e.Handled = true;
+                }).Grow().TestId("find-kind"),
+            Show(() => KindQuery.Length > 0, () => ActionIcon(I.Dismiss20Regular, Words.ClearFilters,
+                () => FilterKinds("")).TabStop(false).TestId("clear-kind"))).Gap(4).AlignItems(Align.Center),
+        Show(() => SidebarRows.Length == 0, () => Caption(Words.NoMatchingResources).Padding(8, 4)));
+
+    NavigationEntry SidebarItem(NavEntry entry)
+    {
+        var item = NavigationViewItem(label: entry.Label, icon: entry.Icon,
+            badge: entry.Type == null ? null : Slot(() => Text(() =>
+                View?.Type.Gvr == entry.Type.Gvr && Snapshot?.Value is { } page ? page.Items.Length.ToString() : "")
+                .FontSize(12).Color(Muted)),
+            isEnabled: entry.Option == null ? null : () => !DiscoverBusy);
+        if (entry.Status != null)
+            item.RowContent(() => Row(Glyph(entry.Icon, 14), Text(entry.Status).Grow().FontSize(12).MaxLines(1))
+                .AlignItems(Align.Center).Gap(6).Foreground(Muted));
+        if (entry.Option is { } option)
+            item.RowContent(() => Column(Title(option.Name), Caption(option.Type is { } t
+                ? $"{t.Resource} · {(t.Namespaced ? Words.Namespace : Words.Cluster)}" : option.Version))
+                .Gap(2).Padding(0, 4));
+        return item.ItemContainer(row =>
+        {
+            row.TestId(entry.Option == null ? entry.Key : $"api-{entry.Option.Name}");
+            if (entry.Hint != null) row.ToolTip(entry.Hint);
+            if (entry.Children != null && sidebar is { } tree) WatchExpansion(tree, entry.Key);
+        });
+    }
+
+    Node ClusterNavigation(Profile profile, Func<Node> content)
+    {
+        var header = Row(Text(() => Name(Target ?? profile)).FontWeight(600).MaxLines(1).Grow().ToolTip(profile.Context!),
+            ActionIcon(I.MoreHorizontal20Regular, Words.ManageConnection, () => EditCluster(Target ?? profile))
+                .TestId("manage")).AlignItems(Align.Center);
+        var discovery = new NavEntry("api-groups", Words.APIGroupsCRDs, I.CubeMultiple20Regular);
+        IEnumerable<NavEntry> Items() => Browser == null ? [] : Discovering ? DiscoveryEntries() : SidebarRows;
+        string? Selected() => Browser == null ? null : Discovering ? discovery.Key : ResourceKey(View?.Type);
+        void Select(string key)
+        {
+            if (key == discovery.Key) { _ = ShowGroups(); return; }
+            if (FindEntry(Items(), key) is not { Children: null } entry) return;
+            if (entry.Invoke != null) entry.Invoke();
+            else SelectKind(entry.Type);
+        }
+        var navigation = NavigationView<NavEntry, string>(Selected, Select, Items, static e => e.Key, SidebarItem, content,
+                children: static entry => entry.Children, hasChildren: static entry => entry.Children != null,
+                footerItems: () => Browser == null || Discovering ? [] : [discovery],
+                paneHeader: header, autoSuggestBox: Show(() => Browser != null, () =>
+                    Show(() => Discovering, () => PageEntrance(DiscoveryPanel()), KindSearch)),
+                compactThreshold: 560, expandedThreshold: 860)
+            .OpenPaneLength(248).PaneResizable(190, 400).DimContentInOverlay()
+            .PaneAccessibleName(Words.ResourceNavigation).Background(Side).Grow().TestId("k-nav");
+        header.Width(() => navigation.OpenPaneLength - 62);
+        sidebar = navigation;
+        foreach (var section in Enum.GetValues<Group>())
+            if (section != Group.ApiGroups) navigation.SetItemExpanded($"section-{section}", true);
+        window.Post(RevealActive);
+        return navigation;
+    }
 
     CommandItem? ClusterCommands(List<CommandItem> items)
     {
@@ -264,8 +361,6 @@ internal sealed partial class Shell
 
     Node ClusterBody()
     {
-        if (Picking) return ScopePanel();
-        if (View is { } view) return ObjectList(view);
-        return ClusterOverview();
+        return PageEntrance(View is { } view ? ObjectList(view) : ClusterOverview());
     }
 }

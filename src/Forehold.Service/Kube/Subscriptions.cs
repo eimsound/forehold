@@ -8,7 +8,7 @@ namespace Forehold.Service;
 
 internal sealed partial class KubeGateway
 {
-    WatchSource? watching;
+    WatchSource? watching, watchingNamespaces;
 
     // Apply changes to the action evidence on the workspace's serialized request
     // lane. WSS does not hold that lane or extend the original 30 s approval window.
@@ -68,8 +68,35 @@ internal sealed partial class KubeGateway
         }
     }
 
+    void ApplyNamespaceChanges()
+    {
+        if (namespaceWatch == null) return;
+        var changes = namespaceWatch.Take(out var reset);
+        if (!reset && changes is { Count: 0 }) return;
+        if (changes == null)
+        {
+            StopWatch(namespaceWatch);
+            namespaceWatch = null;
+        }
+        // The picker can be live alongside any other list. Only retire evidence
+        // for affected core Namespaces, including explicit GETs and open editors.
+        bool Changed(string name) => reset || changes == null || changes.ContainsKey(("", name));
+        if (reset || changes == null) namespaceObservation = null;
+        else namespaceObservation?.Rows.RemoveWhere(r => Changed(r.Name));
+        if (observed is { Group: "", Version: "v1", Resource: "namespaces" })
+            observed.Rows.RemoveWhere(r => Changed(r.Name));
+        if (detailObservation is { Group: "", Version: "v1", Resource: "namespaces" })
+            detailObservation.Rows.RemoveWhere(r => Changed(r.Name));
+        if (baseline?.Target is { Group: "", Version: "v1", Resource: "namespaces" } target && Changed(target.Name))
+        {
+            baseline = null;
+            handle = null;
+        }
+    }
+
     void ApplyChanges()
     {
+        ApplyNamespaceChanges();
         if (watch == null) return;
         var changes = watch.Take(out var reset);
         if (reset)
@@ -125,13 +152,16 @@ internal sealed partial class KubeGateway
 
     void StopWatch(WatchQuery? target)
     {
-        if (target != null && watching?.Query == target) StopWatch();
+        if (target == null) return;
+        if (watching?.Query == target) { watching.Retire(); watching = null; }
+        if (watchingNamespaces?.Query == target) { watchingNamespaces.Retire(); watchingNamespaces = null; }
     }
 
     void StopWatch()
     {
         watching?.Retire();
-        watching = null;
+        watchingNamespaces?.Retire();
+        watching = watchingNamespaces = null;
     }
 
     async Task<JsonObject> Subscribe(ClusterSession owner, Request query, JsonObject request,
@@ -145,15 +175,17 @@ internal sealed partial class KubeGateway
         if (saved == null || !saved.Matches(query)) return Result(State.Expired);
         query.Operation = Operation.Subscribe;
         query.WatchCursor = cursor;
-        StopWatch();
-        watching = new WatchSource(owner, query, saved, !namespaces, () => profiles.Check(owner.Lease.Profile));
-        var grant = await streams.IssueAsync(watching, watching.Lifetime, ct);
+        StopWatch(saved);
+        var source = new WatchSource(owner, query, saved, () => profiles.Check(owner.Lease.Profile));
+        if (namespaces) watchingNamespaces = source;
+        else watching = source;
+        var grant = await streams.IssueAsync(source, source.Lifetime, ct);
         return new() { ["state"] = "Ok", ["grant"] = grant };
     }
 
     // Starting the subscription waits for WSS attachment. The only
     // payload is a succession of length-prefixed, projected WatchBatch messages.
-    sealed class WatchSource(ClusterSession owner, Request request, WatchQuery saved, bool collect,
+    sealed class WatchSource(ClusterSession owner, Request request, WatchQuery saved,
         Action check) : IWebStreamSource
     {
         readonly CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(owner.Lease.Lifetime);
@@ -186,7 +218,7 @@ internal sealed partial class KubeGateway
                 batch.Token = "";
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(batch, KubeWire.Batch);
                 if (bytes.Length > 32 << 20) throw new InvalidDataException();
-                if (collect) saved.Remember(batch, bytes.Length);
+                saved.Remember(batch, bytes.Length);
                 var frame = new byte[bytes.Length + 4];
                 BinaryPrimitives.WriteInt32BigEndian(frame, bytes.Length);
                 bytes.CopyTo(frame, 4);

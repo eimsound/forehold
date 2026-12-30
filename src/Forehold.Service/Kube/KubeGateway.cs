@@ -169,6 +169,7 @@ internal sealed partial class KubeGateway(ServerProfiles profiles,
         ForgetStreams();
         StopWatch();
         watch = namespaceWatch = null;
+        namespaceObservation = null;
         session = null;
         retry = null;
         selection = null;

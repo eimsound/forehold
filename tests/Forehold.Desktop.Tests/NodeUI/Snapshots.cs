@@ -18,9 +18,9 @@ public sealed class Snapshots
         Assert.False(IsNative(Profile.Create(path, "apple")));
         Assert.False(IsNative(Profile.ForTarget(new KubeconfigTarget(), path, "apple")));
         Assert.False(IsNative(Profile.ForTarget(new SocketTarget(SocketKind.Docker), path)));
-        var a = NativeProfile(null, Access.Apple, "dev", path, "", false);
-        var n = NativeProfile(null, Access.Cri, "dev", "/fixture/node", "", false);
-        var c = NativeProfile(null, Access.Containerd, "dev", "/fixture/node", "selected", true);
+        var a = NativeProfile(null, Access.Apple, "dev", path, "");
+        var n = NativeProfile(null, Access.Cri, "dev", "/fixture/node", "");
+        var c = NativeProfile(null, Access.Containerd, "dev", "/fixture/node", "selected");
         Assert.True(IsNative(a) && IsNative(n) && IsNative(c));
         Assert.True(new NativeBinding(a, Access.Apple).Valid());
         Assert.False(new NativeBinding(a, Access.Cri).Valid());
@@ -32,9 +32,9 @@ public sealed class Snapshots
         Assert.False(new NativeBinding(c, Access.Nerdctl, "selected", "nerdctl").Valid());
         Assert.False(new NativeBinding(c, Access.Nerdctl, "selected", "/fixture/../nerdctl").Valid());
         Assert.True(new NativeBinding(c, Access.Nerdctl, "k8s.io", "/fixture/nerdctl").Valid());
-        Assert.Throws<ArgumentException>(() => NativeProfile(a, Access.Cri, "oops", path, "", false));
-        Assert.Throws<ArgumentException>(() => NativeProfile(null, Access.Apple, "bad", "/fixture/other", "", false));
-        Assert.Throws<ArgumentException>(() => NativeProfile(null, Access.Cri, "bad", "/fixture/\u202ehost", "", false));
+        Assert.Throws<ArgumentException>(() => NativeProfile(a, Access.Cri, "oops", path, ""));
+        Assert.Throws<ArgumentException>(() => NativeProfile(null, Access.Apple, "bad", "/fixture/other", ""));
+        Assert.Throws<ArgumentException>(() => NativeProfile(null, Access.Cri, "bad", "/fixture/\u202ehost", ""));
     }
 
     [Fact]
@@ -56,6 +56,20 @@ public sealed class Snapshots
     }
 
     [Fact]
+    public void NativeSortUsesRawMetricAndKeepsPalettePositions()
+    {
+        var rows = new[] {
+            new Observation(new TaskInfo("api", "a", 100, "Running"), "api-a", metric: "100"),
+            new Observation(new TaskInfo("api", "b", 9, "Running"), "api-b", metric: "9"),
+            new Observation(new TaskInfo("db", "c", 3, "Running"), "db", metric: "3")
+        };
+        var table = new NativeTable(Sheet.Tasks, Available, rows);
+        var sorted = table.Ordered("api", [NativeField.Name, NativeField.Metric], Fuju.TableViewSort.By(1), default);
+        Assert.Equal(["api-b", "api-a"], sorted.Select(row => row.Name));
+        Assert.Equal(["api-a", "api-b", "db"], table.Rows.Select(row => row.Name));
+    }
+
+    [Fact]
     public void ContainerdCannotJoinAcrossScopesOrGuessMissingTask()
     {
         Nodes.Inventory inventory = new("blue", new(Available,
@@ -74,7 +88,7 @@ public sealed class Snapshots
     public async Task AppleUsesSelectedExecutableAndRejectsStaleOrIncompatibleResults()
     {
         if (OperatingSystem.IsWindows()) return;
-        var apple = NativeProfile(null, Access.Apple, "fixture", "/fixture/container", "", false);
+        var apple = NativeProfile(null, Access.Apple, "fixture", "/fixture/container", "");
         int calls = 0;
         await using var owner = new DesktopSlot(new());
         var cli = await owner.CliAsync(apple, (path, dir, args, _) =>

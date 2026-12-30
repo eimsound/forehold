@@ -222,6 +222,7 @@ internal sealed partial class Shell
         if (!CanOpenResult || !owner.CanOpenResult || !CurrentResult(hit, peers) ||
             !activate(owner) || !CurrentResult(hit, peers)) return false;
         Screen = owner.Screen = Surface.Workspace;
+        owner.LogsMaximized = false;
         owner.OpenCached(source, hit);
         return true;
     }
@@ -232,17 +233,19 @@ internal sealed partial class Shell
     {
         if (hit.Item is ResourceRow row)
         {
-            if (Area != source.Area) Navigate(source.Area); // only the retained container inventory
+            if (Area != source.Area)
+            {
+                Navigate(source.Area, member: row); // only the retained container inventory
+                return;
+            }
             if (Filtering || !Page.Contains(row))
             {
-                Cancel(ref filtering);
-                Filtering = Running = false;
+                FilterBy = InventoryFilter.All;
                 Query = "";
                 Sort = TableViewSort.None;
-                Data = source.Data;
-                filtered = Data!.Rows;
-                Count = filtered.Length;
-                SetPage(PageStart(hit.Position));
+                // Project expands the member's Compose group and locates its new page.
+                _ = Project(member: row);
+                return;
             }
             CloseDetail();
             Select(row);
@@ -261,13 +264,14 @@ internal sealed partial class Shell
             var visible = !Filtering && KPage.Contains(item);
             var destination = new Location(View!.Type, ScopeName, visible ? Query : "",
                 visible ? Offset : PageStart(hit.Position), new(item.Namespace, item.Name, item.Uid))
-                { Order = visible ? Sort : TableViewSort.None };
+                { Order = visible ? Sort : TableViewSort.None, IssuesOnly = visible && IssuesOnly, Schema = columnSchema };
             if (Here() != destination) Push(destination);
             if (!visible)
             {
                 Cancel(ref filtering);
                 Filtering = false;
                 Query = "";
+                IssuesOnly = false;
                 Sort = TableViewSort.None;
                 matches = source.Objects;
                 Count = matches.Length;

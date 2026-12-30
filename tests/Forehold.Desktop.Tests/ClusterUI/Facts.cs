@@ -14,6 +14,46 @@ public sealed partial class Interactions
     }
 
     [Fact]
+    public void LabelFilterReusesListAndBackRestoresObjectAndSearch()
+    {
+        using var session = new Session();
+        var io = Transport(session);
+        var web = Item("web");
+        web.Revision = "27";
+        web.Labels["app"] = "frontend";
+        var same = Item("config");
+        same.Labels["app"] = "frontend";
+        var other = Item("other");
+        other.Labels["app"] = "Frontend";
+        io.Respond = _ => Task.FromResult(Rows(web, same, other));
+        using var ui = Mount(out var shell);
+        shell.ActivateBrowser(ClusterBrowser.CreateDirect(io), "demo");
+        ui.RunUntilIdle();
+        ChooseKind(ui, "ConfigMap");
+        Idle(ui, shell);
+        ui.Type("k-filter", "we");
+        Idle(ui, shell);
+        Assert.Equal("web", Assert.Single(shell.KPage).Name);
+        ui.Click("k-name");
+        ui.Click("k-copy-uid");
+        Assert.Equal("web", ui.Platform.TestClipboard.Text);
+        ui.Click("k-copy-version");
+        Assert.Equal("27", ui.Platform.TestClipboard.Text);
+        ui.Click("k-copy-label-app");
+        Assert.Equal("app=frontend", ui.Platform.TestClipboard.Text);
+        ui.Click("k-filter-label-app");
+        Idle(ui, shell);
+        Assert.Null(shell.CurrentItem);
+        Assert.Equal("app=frontend", shell.Query);
+        Assert.Equal(["web", "config"], shell.KPage.Select(row => row.Name));
+        ui.Click("back");
+        Idle(ui, shell);
+        Assert.Equal("we", shell.Query);
+        Assert.Equal("web", shell.CurrentItem!.Uid);
+        Assert.Equal(1, io.Reads);
+    }
+
+    [Fact]
     public void WorkloadsDistinguishTemplatesRuntimeAndMissingCounts()
     {
         var row = Item("db");
@@ -101,7 +141,7 @@ public sealed partial class Interactions
     public void MissingClaimLocalizedNodeAndMetadataOnlyCustomKind()
     {
         var volume = Facts("PersistentVolume", new() { Storage = new() { Claim = new() { Namespace = "demo" } } });
-        Assert.Contains(volume, f => f.Label == "PVC" && f.Value == "—");
+        Assert.Contains(volume, f => f.Label == "PersistentVolumeClaim" && f.Value == "—");
         Assert.DoesNotContain(volume, f => f.Link != null);
         var node = Item("node");
         node.NodeInfo = new() { InternalIp = "192.0.2.10", AllocatablePods = "0", Unschedulable = false };
@@ -140,6 +180,7 @@ public sealed partial class Interactions
             if (r.Resource == "events")
             {
                 reply.Rows[0].Phase = "Warning";
+                reply.Rows[0].Message = "Image unavailable for checkout";
                 reply.Rows[0].EventLastSeen = "2026-01-01T12:00:00Z";
             }
             return Task.FromResult(reply);
@@ -148,7 +189,6 @@ public sealed partial class Interactions
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
         ui.Click("nav-Deployment");
-        ui.Click("use-ns");
         Idle(ui, s);
         ui.Click(ui.FindByText("release"));
         ui.Click("related-Children");
@@ -170,6 +210,7 @@ public sealed partial class Interactions
         Assert.Equal("ev", Assert.Single(s.Related[Relation.Events].Value!).Id.Uid);
         ui.Click("jump-Event-ev");
         Idle(ui, s);
+        ui.Within("k-facts").FindByText("Image unavailable for checkout");
         Assert.Equal("ev", s.CurrentItem!.Uid);
         ui.ExpectText("2026-01-01T12:00:00Z").IsVisible();
         ui.Within("k-facts").FindByText(Expected("Warning", "警告"));
@@ -203,7 +244,7 @@ public sealed partial class Interactions
         ui.Window.Resize(new Fuju.Size(1350, 1450), 1);
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "");
         ui.RunUntilIdle();
-        ui.Click("nav-PersistentVolume");
+        ChooseKind(ui, "PersistentVolume");
         Idle(ui, s);
         ui.Click(ui.FindByText("disk"));
         Assert.Equal(1, io.Reads);
@@ -235,20 +276,20 @@ public sealed partial class Interactions
         ui.Window.Resize(new Fuju.Size(1350, 1200), 1);
         s.ActivateBrowser(new ClusterBrowser(io, default, null, TimeProvider.System), "");
         ui.RunUntilIdle();
-        ui.Click("nav-Ingress");
+        ChooseKind(ui, "Ingress");
         ui.Click("all-ns");
         Idle(ui, s);
         ui.Click(ui.FindByText("edge"));
         Assert.InRange(ui.FindAllContainingText(".example").Count, 2, 60);
         ui.Click("related-Network");
         Assert.InRange(ui.FindAll(n => n.TestIdentifier?.StartsWith("jump-Service-") == true).Count, 2, 50);
-        Assert.Equal(1, io.Reads);
+        Assert.Equal(2, io.Reads);
         ui.Click("jump-Service-backend-0");
         Idle(ui, s);
         Assert.Null(s.CurrentItem);
         Assert.Equal("backend-0", s.Query);
         Assert.Single(s.KPage);
-        Assert.Equal(2, io.Reads);
+        Assert.Equal(3, io.Reads);
     }
 
     [Theory]
@@ -267,8 +308,7 @@ public sealed partial class Interactions
         ui.Window.Resize(new Fuju.Size(1350, 1200), 1);
         s.ActivateBrowser(new ClusterBrowser(io, default, null, clock), "demo");
         ui.RunUntilIdle();
-        ui.Click("nav-HorizontalPodAutoscaler");
-        ui.Click("use-ns");
+        ChooseKind(ui, "HorizontalPodAutoscaler");
         Idle(ui, s);
         ui.Click(ui.FindByText("scale"));
         ui.Click("related-Owners");

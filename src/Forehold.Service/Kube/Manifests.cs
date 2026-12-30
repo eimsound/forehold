@@ -13,13 +13,14 @@ internal sealed partial class KubeGateway
     // Workspace requests are serialized per tab. A replacement retires its predecessor.
     sealed record Observed(long Time, string Group, string Version, string Resource,
         HashSet<(string Namespace, string Name, string Uid, string Revision)> Rows);
-    Observed? observed, detailObservation;
+    Observed? observed, detailObservation, namespaceObservation;
     ClusterManifest? baseline;
     string? handle;
 
-    void ForgetYaml()
+    void ForgetYaml(ManifestTarget? target = null)
     {
         ForgetWorkload();
+        if (target is { Group: "", Version: "v1", Resource: "namespaces" }) namespaceObservation = null;
         observed = detailObservation = null;
         baseline = null;
         handle = null;
@@ -31,6 +32,8 @@ internal sealed partial class KubeGateway
         var page = new Observed(TimeProvider.System.GetTimestamp(), query.Group, query.Version, query.Resource,
             reply.Rows.Select(r => (r.Namespace, r.Name, r.Uid, r.Revision)).ToHashSet());
         if (query.Operation == Operation.Detail) detailObservation = page;
+        else if (query.Operation == Operation.List && (query.Group, query.Version, query.Resource) == ("", "v1", "namespaces"))
+            namespaceObservation = page;
         else observed = page;
     }
 
@@ -79,7 +82,7 @@ internal sealed partial class KubeGateway
             (page.Group, page.Version, page.Resource) == (t.Group, t.Version, t.Resource) &&
             page.Rows.Contains((t.Namespace, t.Name, t.Uid, t.Revision)) &&
             TimeProvider.System.GetElapsedTime(page.Time) < TimeSpan.FromSeconds(30);
-        return FreshTarget(observed) || FreshTarget(detailObservation);
+        return FreshTarget(observed) || FreshTarget(detailObservation) || FreshTarget(namespaceObservation);
     }
 
     async Task<JsonObject> ReadYaml(ClusterSession owner, JsonObject request, CancellationToken ct)
@@ -92,7 +95,7 @@ internal sealed partial class KubeGateway
         pending = null;
         await ManifestPin(ct);
         var (state, document) = await owner.ReadManifestAsync(t, ct);
-        if (state is State.Changed or State.Missing or State.Conflict) { ForgetYaml(); selection = null; }
+        if (state is State.Changed or State.Missing or State.Conflict) { ForgetYaml(t); selection = null; }
         return Publish(state, document);
     }
 
@@ -129,7 +132,7 @@ internal sealed partial class KubeGateway
             // Consume before dispatch, even for a disconnect or ambiguous result.
             var page = observed;
             var detail = detailObservation;
-            ForgetYaml();
+            ForgetYaml(target);
             selection = null;
             pending = null;
             var (state, next) = await owner.SaveManifestAsync(doc, yaml, ct);
@@ -148,7 +151,7 @@ internal sealed partial class KubeGateway
         var (status, preview) = await owner.DryRunManifestAsync(doc, yaml, ct);
         var response = Result(status);
         if (status == State.Ok) response["yaml"] = preview;
-        if (!doc.CanUpdate) { ForgetYaml(); selection = null; pending = null; }
+        if (!doc.CanUpdate) { ForgetYaml(target); selection = null; pending = null; }
         return response;
     }
 }

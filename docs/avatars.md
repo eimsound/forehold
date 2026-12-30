@@ -10,7 +10,7 @@ Clear the alias to restore the original name. Select **Automatic** to clear just
 
 Saving display changes keeps active sessions and forwards running and leaves kubeconfig unchanged.
 
-An alias or avatar can be shared by several connections. Open **Connection details** at the lower left to check the context, server, user and fingerprint. Kubernetes connections no longer show a production badge.
+An alias or avatar can be shared by several connections. Open **Connection details** at the lower left to check the context, server, user and fingerprint.
 
 Desktop remembers each connection's preferences. In Web, all workspaces in one browser tab share the same preferences until reload or sign-out. Pictures stay on your device. Forehold keeps only a thumbnail up to 128 × 128 pixels and never reopens the original. If thumbnails fill the 8 MiB allowance, switch another picture to Automatic and save first.
 
@@ -26,6 +26,6 @@ Desktop remembers each connection's preferences. In Web, all workspaces in one b
 
 保存名称或头像不会中断会话或转发，kubeconfig 保持不变。
 
-多个连接可以使用同一个别名或头像。点击左下角的「连接信息」，核对上下文、服务器、用户和指纹。Kubernetes 连接不再显示生产环境标记。
+多个连接可以使用同一个别名或头像。点击左下角的「连接信息」，核对上下文、服务器、用户和指纹。
 
 桌面版按连接记住偏好。网页版中，同一浏览器标签页里的工作区共享这些偏好，刷新页面或退出登录后即清除。图片不会上传，只保留最大 128 × 128 像素的缩略图，之后不会重新打开原图。如果缩略图已占满 8 MiB，请先将其他连接的图片切换到「自动」并保存。

@@ -155,9 +155,8 @@ public sealed class ProjectCheckTests
                 new TestOptions { ImageDecoder = new Fuju.Imaging.PngDecoder() });
             var app = ui.Find<Shell>();
             ui.RunUntil(() => app.Ready);
-            ui.Click("remote-authorize");
             ui.RunUntil(() => !app.Connecting && !app.Loading && !app.Filtering);
-            ui.Click("nav-Projects");
+            ChooseSection(ui, Section.Projects);
             ui.RunUntil(() => !app.Loading && !app.Filtering);
             ui.Click(ui.FindByText("shop"));
             var lease = app.Engine!.Lease;
@@ -169,9 +168,9 @@ public sealed class ProjectCheckTests
             ui.Click("project-check");
             var dialog = ui.Find<Shell.CheckDialog>();
             var p = lease.Profile;
-            app.Target = new(p.Id, p.LocalPath, p.Context, p.Target, "updated", true);
+            app.Target = new(p.Id, p.LocalPath, p.Context, p.Target, "updated");
             ui.RunUntilIdle();
-            Assert.NotEmpty(ui.FindAllContainingText($"{UiText.Words.ProdPrefix}updated  /  shop"));
+            Assert.NotEmpty(ui.FindAllContainingText($"updated  /  shop"));
             void Wait()
             {
                 ui.RunUntil(() => !dialog.Busy);
@@ -211,7 +210,8 @@ public sealed class ProjectCheckTests
             Assert.Contains("# draft", File.ReadAllText(Assert.Single(Directory.GetFiles(root.FullName, "compose-*.yaml"))));
             ui.Click("project-close");
             ui.Click("project-discard");
-            ui.RunUntilIdle();
+            Assert.False(app.Saving);
+            ui.RunAnimations();
             Assert.Null(dialog.Draft);
             Assert.Null(dialog.Result);
             Assert.NotNull(entry.Pinned);

@@ -11,7 +11,7 @@ namespace Forehold.Desktop.Tests.ClusterUI;
 
 public sealed partial class Interactions
 {
-    sealed class ManifestFixture(SessionLease lease) : IClusterIO, IManifestIO
+    sealed partial class ManifestFixture(SessionLease lease, bool node = false) : IClusterIO, IManifestIO
     {
         public SessionLease Lease => lease;
         internal int Reads, DryRuns, Saves;
@@ -24,17 +24,21 @@ public sealed partial class Interactions
         public Task<Reply> ReadAsync(Request request) => Task.FromResult(new Reply
         {
             State = State.Ok,
-            Rows = { new Row { Namespace = "demo", Name = "web", Uid = "uid", Revision = "1" } }
+            Rows = { node
+                ? new Row { Name = "worker", Uid = "uid", Revision = "1" }
+                : new Row { Namespace = "demo", Name = "web", Uid = "uid", Revision = "1" } }
         });
 
         public Task<ManifestResult> ReadManifestAsync(ManifestTarget target)
         {
             Reads++;
-            Assert.Equal("demo", target.Namespace);
+            Assert.Equal(node ? "nodes" : "deployments", target.Resource);
+            Assert.Equal(node ? "" : "demo", target.Namespace);
             Assert.Equal("uid", target.Uid);
             Assert.Equal("1", target.Revision);
-            Assert.Equal("deployments", target.Resource);
-            return Task.FromResult(new ManifestResult(State.Ok, new(target, Original, true, async (text, save) =>
+            Assert.Equal(node ? "worker" : "web", target.Name);
+            var yaml = node ? "apiVersion: v1\nkind: Node\nmetadata:\n  name: worker\n  uid: uid\n  resourceVersion: '1'\n" : Original;
+            return Task.FromResult(new ManifestResult(State.Ok, new(target, yaml, true, async (text, save) =>
             {
                 if (!save) { DryRuns++; return new(State.Ok, preview: text + "# server\n"); }
                 Saves++;
@@ -56,16 +60,20 @@ public sealed partial class Interactions
         public Task<Reply> StopAsync(string ticket) => throw new NotSupportedException();
     }
 
-    UITest MountManifest(Session session, out ManifestFixture fixture, out Shell.ManifestDialog dialog, bool update = true)
+    SessionLease ManifestLease(Session session, bool update = true)
     {
         var profile = Profile.ForTarget(new KubeconfigTarget(), Path.Combine(dir.FullName, "fixture"), "east");
         Files.Change(null, profile);
-        fixture = new(session.Activate(profile, "fixture", "east", "pin", !update));
+        return session.Activate(profile, "fixture", "east", "pin", !update);
+    }
+
+    UITest MountManifest(Session session, out ManifestFixture fixture, out Shell.ManifestDialog dialog, bool update = true)
+    {
+        fixture = new(ManifestLease(session, update));
         var ui = Mount(out var shell);
         shell.ActivateBrowser(new(fixture, new(ReadYaml: true, UpdateYaml: update), null, TimeProvider.System), "demo");
         ui.RunUntilIdle();
         ui.Click("nav-Deployment");
-        ui.Click("use-ns");
         Wait(ui, () => !shell.Loading && !shell.Filtering);
         ui.Click(ui.FindByText("web"));
         ui.Click("k-yaml");
@@ -74,6 +82,58 @@ public sealed partial class Interactions
         Assert.Empty(d.Error);
         Assert.Equal(1, fixture.Reads);
         return ui;
+    }
+
+    UITest MountNode(Session session, out ManifestFixture io, out Shell shell)
+    {
+        io = new(ManifestLease(session), node: true);
+        var ui = Mount(out shell);
+        shell.ActivateBrowser(ClusterBrowser.CreateDirect(io), "default");
+        ui.RunUntilIdle();
+        ui.Click("nav-Node");
+        Idle(ui, shell);
+        Assert.Equal("default", shell.ScopeName);
+        Assert.Empty(shell.View!.Namespace);
+        ui.Click(ui.FindByText("worker"));
+        return ui;
+    }
+
+    [Theory]
+    [InlineData("default")]
+    [InlineData(ResourceView.All)]
+    public void ManifestSaveClusterScopedNodeWithSelectedNamespace(string scope)
+    {
+        using var session = new Session();
+        using var ui = MountNode(session, out var io, out var shell);
+        shell.ScopeName = scope;
+        ui.Click("k-yaml");
+        var dialog = ui.Find<Shell.ManifestDialog>();
+        Wait(ui, () => !dialog.Busy);
+        Assert.Empty(dialog.Error);
+        dialog.Draft.Insert(0, "# edited\n");
+        ui.Expect("manifest-save").IsEnabled();
+        ui.Click("manifest-save");
+        Assert.NotEmpty(ui.FindAllContainingText("v1 · Node worker"));
+        ui.Click("manifest-confirm");
+        Wait(ui, () => !dialog.Busy);
+        Assert.Equal(1, io.Saves);
+        Assert.False(dialog.Dirty);
+        Assert.Contains("Node worker · UID uid", shell.Notice);
+    }
+
+    [Fact]
+    public void ManifestSaveDismissesConfirmationOnNamespaceChange()
+    {
+        using var session = new Session();
+        using var ui = MountManifest(session, out var io, out var dialog);
+        dialog.Draft.Insert(0, "# edited\n");
+        ui.Click("manifest-save");
+        ui.Expect("manifest-confirm").IsEnabled();
+        ui.Find<Shell>().ScopeName = "other";
+        ui.RunUntilIdle();
+        ui.Expect("manifest-confirm").IsAbsent();
+        ui.Expect("manifest-save").IsDisabled();
+        Assert.Equal(0, io.Saves);
     }
 
     [Fact]
@@ -182,12 +242,39 @@ public sealed partial class Interactions
         var shell = ui.Find<Shell>();
         var draft = dialog.Draft;
         var p = io.Lease.Profile;
-        shell.Target = new(p.Id, p.LocalPath, p.Context, p.Target, "renamed", true);
+        shell.Target = new(p.Id, p.LocalPath, p.Context, p.Target, "renamed");
         ui.RunUntilIdle();
-        Assert.NotEmpty(ui.FindAllContainingText($"{UiText.Words.ProdPrefix}renamed · Deployment"));
+        Assert.NotEmpty(ui.FindAllContainingText($"renamed · Deployment"));
         Assert.Same(io.Lease, shell.Browser!.Lease);
         Assert.Same(draft, dialog.Draft);
         Assert.Equal(1, io.Reads);
+    }
+
+    [Fact]
+    public void ManifestDiffButtonsFollowChangesWithoutModifyingDraft()
+    {
+        using var session = new Session();
+        using var ui = MountManifest(session, out var io, out var dialog);
+        ui.Click("manifest-diff");
+        ui.Expect("diff-previous").IsDisabled();
+        ui.Expect("diff-next").IsDisabled();
+        ui.Click("manifest-edit");
+        var text = ManifestFixture.Original.Replace("metadata:", "# metadata\nmetadata:")
+            .Replace("replicas: 1", "replicas: 2");
+        dialog.Draft.Text = text;
+        ui.Click("manifest-diff");
+        var diff = ui.Find<DiffEditorNode>();
+        Assert.Equal(2, diff.Hunks.Length);
+        ui.Click("diff-next");
+        var first = diff.Selection;
+        ui.Expect("manifest-comparison").IsFocused();
+        ui.Click("diff-next");
+        Assert.NotEqual(first, diff.Selection);
+        ui.Click("diff-previous");
+        Assert.Equal(first, diff.Selection);
+        ui.Click("manifest-edit");
+        Assert.Equal(text, dialog.Draft.Text);
+        Assert.Equal((1, 0, 0), (io.Reads, io.DryRuns, io.Saves));
     }
 
     [Fact]
@@ -208,6 +295,9 @@ public sealed partial class Interactions
             Wait(ui, () => !dialog.Busy);
             Assert.Equal(1, dialog.Draft.Diagnostics.Length);
             Assert.Equal(0, io.Saves);
+            Assert.Empty(ui.Host.OpenPopupHosts);
+            ui.RunAnimations();
+            Assert.Empty(ui.Window.Popups);
         }
         dialog.Draft.Text = new string('x', LocalYaml.MaxChars + 1);
         ui.Click("manifest-diff");
@@ -387,7 +477,6 @@ public sealed partial class Interactions
             Environment.GetEnvironmentVariable("FOREHOLD_ADMIN_CONTEXT")!);
         Files.Change(null, profile);
         using var ui = Mount(out var s);
-        ui.Click("connect");
         Wait(ui, () => !s.Connecting);
         ui.Click("nav-Deployment");
         Wait(ui, () => !s.Loading && !s.Filtering);

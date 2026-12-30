@@ -1,5 +1,5 @@
 using Forehold.Connections;
-using Fuju.Accessibility;
+using Fuju.Styling;
 
 namespace Forehold.Desktop;
 
@@ -50,7 +50,8 @@ internal sealed partial class Shell
         {
             var picture = new Thumbnail(avatar, size).Width(size).Height(size).TestId("avatar-picture");
             return selected == null ? picture : Row(picture).Padding(2).CornerRadius(size / 4 + 3)
-                .Border(2, () => Active() ? Blue : ClearFill);
+                .Border(2, () => Active() ? Blue : ClearFill)
+                .Transition(StyleProperties.BorderColor, FluentMotion.ButtonBackground);
         }
         var icon = avatar.Icon;
         return Row(icon == AvatarIcon.Auto
@@ -64,12 +65,7 @@ internal sealed partial class Shell
     Node IconOption(AvatarIcon icon)
     {
         var (path, label) = IconInfo(icon);
-        bool Selected() => SelectedIcon == icon;
-        return Row(Glyph(path, 21)).AlignItems(Align.Center).Justify(Justify.Center)
-            .Grow().Height(38).CornerRadius(6).Background(() => Selected() ? Blue : Paper)
-            .Foreground(() => Selected() ? ThemeColors.OnAccent : ThemeColors.Foreground)
-            .Selectable(Selected, () => SelectedIcon = icon, enterSelects: true)
-            .Role(SemanticRole.RadioButton).AccessibleName(label).ToolTip(label)
-            .Hover(s => s.Border(1, Blue)).FocusVisible(s => s.FocusVisual()).TestId($"choose-{icon}");
+        return ToggleButton(Slot(() => Glyph(path, 21), label), () => SelectedIcon == icon, _ => SelectedIcon = icon)
+            .Grow().Height(38).ToolTip(label).TestId($"choose-{icon}");
     }
 }

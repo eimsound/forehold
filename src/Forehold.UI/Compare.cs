@@ -114,21 +114,20 @@ internal sealed partial class Shell
         catch { Saving = false; throw; }
     }
 
-    sealed partial class CompareDialog(Shell shell, SessionLease lease) : Component
+    sealed partial class CompareDialog(Shell shell, SessionLease lease) : ModalDialog
     {
         [State] private partial string Error { get; set; } = "";
         CancellationTokenRegistration revoked, closed;
 
-        void Close() => WindowHost?.RemoveOverlay(this);
-        protected override void OnUnmount()
+        void Close() => CloseOverlay();
+        protected override void OnRelease()
         {
             revoked.Unregister();
             closed.Unregister();
             shell.Saving = false;
-            base.OnUnmount();
         }
 
-        bool Current => shell.IsMounted && shell.ActivityLease == lease && SameConnection(shell.Target, lease.Profile) &&
+        bool Current => !Released && shell.IsMounted && shell.ActivityLease == lease && SameConnection(shell.Target, lease.Profile) &&
             !lease.Lifetime.IsCancellationRequested && shell.Browser?.RequiresApproval != true;
 
         void Pin(int side, Forehold.Clusters.Container? container)
@@ -138,7 +137,10 @@ internal sealed partial class Shell
             try
             {
                 if (container == null && shell.CanPinEngine())
+                {
                     pin = ComparePin.FromEngine(shell.overview!.Evidence, DateTimeOffset.UtcNow);
+                    if (pin != null) pin = pin with { Name = shell.Selected!.Cells[0] };
+                }
                 else if (container != null && shell.CurrentItem is { } item &&
                     shell.PodObservation(item) is { } at && item.Type.Projection == Projection.Pod)
                 {
@@ -161,7 +163,7 @@ internal sealed partial class Shell
             Node PinButton(int side, string label) =>
                 Button(label, () => Pin(side, container)).AccessibleName($"{label} · {name}")
                     .Enabled(Available).TestId($"compare-pin-{side}");
-            return Row(Title(name).ToolTip(name).Grow(),
+            return Row(Glyph(I.Box20Regular, 16).Foreground(Muted), Title(name).ToolTip(name).Grow(),
                 Show(() => !Available(), () => Caption(Local("Refresh or check attempt", "请刷新或核对运行实例"))),
                 PinButton(0, Local("Pin A", "固定到 A")), PinButton(1, Local("Pin B", "固定到 B")))
                 .Height(40).AlignItems(Align.Center).Gap(8).TestId("compare-choice");
@@ -174,7 +176,8 @@ internal sealed partial class Shell
             if (item.ContainerCount == 0) return Caption(Words.Unknown);
             return List(() => item.Data.Containers, c => c.Name,
                 c => Candidate($"{(c.Init ? Words.InitContainer : Words.Container)} · {c.Name}", c))
-                .Height(40 * Math.Min(3, item.ContainerCount)).ItemExtent(40);
+                .Height(() => 40 * Math.Min(shell.window.Size.Height < 700 ? 2 : 3, item.ContainerCount)).ItemExtent(40)
+                .Padding(end: 8);
         }
 
         Node Results()
@@ -187,44 +190,84 @@ internal sealed partial class Shell
                     Text(Local("Choose a side above. Close this dialog to select another container.",
                         "请在上方选择固定位置。关闭对话框后可选择另一个容器。")).Wrap().Color(Muted));
 
-            Node Heading(ComparePin? pin, int index, string side) => Row(
-                Title($"{side}   {pin?.Container ?? pin?.Name ?? Local("Not pinned", "未固定")}").Grow(),
-                SubtleButton(Local("Clear", "取消固定"), () => pins.Clear(index))
-                    .AccessibleName($"{Local("Clear", "取消固定")} {side}").Enabled(pin != null)
-                    .TestId($"compare-clear-{index}")).Gap(4).AlignItems(Align.Center).Grow();
+            Node Heading(ComparePin? pin, int index, string side)
+            {
+                string name = pin?.Container ?? pin?.Name ?? Local("Not pinned", "未固定");
+                return Row(Pill(side), Title(name).ToolTip(name).Grow(),
+                    ActionIcon(I.Dismiss20Regular, $"{Local("Clear", "取消固定")} {side}", () => pins.Clear(index))
+                        .Enabled(pin != null).TestId($"compare-clear-{index}")).Gap(6).AlignItems(Align.Center).Grow();
+            }
 
             var rows = CompareRows(left, right).ToArray();
-            return Column(Row(Caption(Words.ReadOnly).Width(148), Heading(left, 0, "A"), Heading(right, 1, "B"))
-                    .Padding(10, 4).Gap(10).Background(Tint),
-                List(() => rows.Select((r, i) => (r, i)), x => x.i, x =>
+            var query = new Signal<string>("");
+            var filter = new Signal<int>(0);
+            var changes = rows.Count(row => row.Verdict == Match.Different);
+            var uncertain = rows.Count(row => row.Verdict is Match.Unknown or Match.Incomparable);
+            var categories = SelectorBar(() => filter.Value, value => filter.Value = value,
+                SelectorBarItem(Local("All", "全部")),
+                SelectorBarItem(Local($"Different ({changes})", $"不同 ({changes})"))
+                    .ItemContainer(button => button.TestId("compare-different")),
+                SelectorBarItem(Local($"Unverified ({uncertain})", $"待核实 ({uncertain})"))
+                    .ItemContainer(button => button.TestId("compare-uncertain")));
+            var input = TextField(() => query.Value, text => query.Value = text).MaxLength(128)
+                .ClearButton(true).Placeholder(Local("Find a field or value", "查找字段或值"))
+                .AccessibleName(Words.FilterCurrentList).Width(208).TestId("compare-filter");
+            IEnumerable<int> ResultsForFilter()
+            {
+                var text = query.Value;
+                var mode = filter.Value;
+                return Enumerable.Range(0, rows.Length).Where(i => (mode switch
                 {
-                    if (!Current || !ReferenceEquals(pins[0], left) || !ReferenceEquals(pins[1], right)) return Row();
-                    var r = x.r;
-                    return Column(Row(Column(Text(r.Label).Wrap().FontWeight(600),
-                                Text(r.Result).Color(Muted).Wrap().FontSize(12)).Width(148),
-                            Text(r.A).Wrap(TextWrapping.WrapAnywhere).Grow(),
-                            Text(r.B).Wrap(TextWrapping.WrapAnywhere).Grow()).Gap(10).Padding(10, 7), HRule())
-                        .TestId("compare-row");
-                }).SelectionArea().Grow()).Grow();
+                    1 => rows[i].Verdict == Match.Different,
+                    2 => rows[i].Verdict is Match.Unknown or Match.Incomparable,
+                    _ => true
+                }) && rows[i].Matches(text));
+            }
+
+            Node ResultRow(CompareRow r)
+            {
+                if (!Current || !ReferenceEquals(pins[0], left) || !ReferenceEquals(pins[1], right)) return Row();
+                var tone = r.Verdict switch
+                {
+                    Match.Different => ThemeColors.Caution,
+                    Match.Equal => ThemeColors.Success,
+                    _ => Muted
+                };
+                return Column(Row(Column(Text(r.Label).Wrap().FontWeight(600),
+                            Show(() => r.Result != "", () => Text(r.Result).Color(tone).Wrap().FontSize(12))).Width(140),
+                        Text(r.A).Wrap(TextWrapping.WrapAnywhere).Grow(),
+                        Text(r.B).Wrap(TextWrapping.WrapAnywhere).Grow()).Gap(10).Padding(10, 7), HRule())
+                    .TestId("compare-row");
+            }
+
+            return Column(
+                Row(left != null && right != null ? categories : Caption(Words.ReadOnly), Spacer(), input)
+                    .AlignItems(Align.Center).Padding(0, 4),
+                Row(Caption(Local("Field", "字段")).Width(140), Heading(left, 0, "A"), Heading(right, 1, "B"))
+                    .Padding(10, 4).Gap(10).AlignItems(Align.Center).Background(Side),
+                HRule(),
+                Show(() => ResultsForFilter().Any(),
+                    () => List(ResultsForFilter, i => i, i => ResultRow(rows[i])).SelectionArea().Grow(),
+                    () => Center(Caption(Fuju.Editor.EditorStrings.Current.NoResults))))
+                .Shortcut(new('f', KeyModifiers.Primary), () => input.Focus()).Grow();
         }
 
         protected override Node Build()
         {
             var window = AppWindow.Current;
-            void Dismiss() => window.Post(() => { if (IsMounted) Close(); });
+            void Dismiss() => window.Post(() => { WindowHost?.RemoveOverlay(this); });
             revoked = lease.Lifetime.Register(Dismiss);
             closed = shell.Unmounted.Register(Dismiss);
-            return Column(Column(
+            return DialogSurface(Column(
                 Row(Text(CompareTitle).FontSize(20).FontWeight(600).Grow(),
-                    Button(Words.Close, Close).TestId("compare-close")).AlignItems(Align.Center),
-                Text(Local("Pin A and B in active workspaces. Pins stay fixed until replaced or cleared. Matching tags cannot prove image identity.",
-                    "在已连接的工作区分别固定 A 和 B。固定内容不会自动更新。标签相同不能证明镜像相同。")).Wrap().Color(Muted),
+                    ActionIcon(I.Dismiss20Regular, Words.Close, Close).TestId("compare-close")).AlignItems(Align.Center),
+                Text(Local("Compare two snapshots from active workspaces. Matching tags alone cannot confirm the image.",
+                    "可跨工作区对比两个快照。仅凭相同标签无法确认镜像是否相同。")).Wrap().Color(Muted),
                 Candidates(), Text(() => Error).Visible(() => Error != "").Color(ThemeColors.Critical).LiveRegion(),
-                Dynamic(Results)).Width(() => Math.Min(1140, window.Size.Width * .95f))
+                HRule(), Dynamic(Results)).Width(() => Math.Min(1140, window.Size.Width * .95f))
                 .Height(() => Math.Min(860, window.Size.Height * .93f)).Padding(18).Gap(8)
-                .Background(Paper).CornerRadius(9).FontSize(13))
-                .AlignItems(Align.Center).Justify(Justify.Center).Background(Color.Hex(0x000000).WithAlpha(.4f))
-                .FocusScope(contain: true).AccessibleName(CompareTitle)
+                .Style(ContentDialogStyles.Card).FontSize(13))
+                .AccessibleName(CompareTitle)
                 .Semantics(s => s.Role(SemanticRole.Dialog).Modal()).Shortcut(new(Key.Escape), Close);
         }
     }

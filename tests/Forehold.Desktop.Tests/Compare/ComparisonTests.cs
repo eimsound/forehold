@@ -104,7 +104,7 @@ public sealed class ComparisonTests : IDisposable
         using var api = new EngineApi();
         var io = new ClusterApi(session.Activate(kube, "fixture", "cluster", "pin"));
         var engine = new Shell(files, () => api, new(), Language);
-        var pods = new Shell(files, null, new(), Language);
+        var pods = new Shell(files, null, new(), Language) { Ready = true, Target = kube, Environments = [docker, kube] };
         var second = new Signal<bool>(false);
         var mounted = new Signal<bool>(true);
 #if FUJU_LINUX_TEST
@@ -121,12 +121,11 @@ public sealed class ComparisonTests : IDisposable
 #endif
                 });
         ui.RunUntil(() => pods.Ready && engine.Ready);
-        pods.Target = kube;
-        engine.Target = docker;
+        ui.RunUntil(() => !pods.Connecting);
         pods.ActivateBrowser(ClusterBrowser.CreateDirect(io, TimeProvider.System), "");
         ui.RunUntilIdle();
         void Click(string id) => ui.Click(ui.FindAll(n => n.TestIdentifier == id && n.IsEffectivelyVisible).First());
-        Click("connect");
+        ViewContainers(ui, engine);
         ui.RunUntil(() => engine.Page.Length > 0);
         ui.Click(ui.FindByText("worker"));
         Click("tab-Evidence");
@@ -173,7 +172,7 @@ public sealed class ComparisonTests : IDisposable
         Assert.Contains(rows, r => r.A.Contains("API_TOKEN=private-value"));
         Assert.Contains(rows, r => r.A.Contains("/private-source"));
         Assert.InRange(ui.FindAll(n => n.TestIdentifier == "compare-row").Count, 2, 60);
-        Assert.Equal((4, 1, 1), (api.Calls, io.Reads, io.Logs));
+        Assert.Equal((4, 2, 1), (api.Calls, io.Reads, io.Logs));
 
         ui.Window.Resize(new Size(800, 560), 1);
         ui.RunUntilIdle();
@@ -185,6 +184,16 @@ public sealed class ComparisonTests : IDisposable
             ui.Capture().Save(Path.Combine(output, $"compare-{Language}.png"));
         }
 #endif
+        Click("compare-different");
+        ui.Fill("compare-filter", Expected("Host scope", "主机范围"));
+        ui.ExpectText(Expected("Different host scopes", "主机范围不同")).IsVisible();
+        ui.Fill("compare-filter", "8080");
+        Assert.InRange(ui.FindAll(n => n.TestIdentifier == "compare-row").Count, 1, 2);
+        Click("compare-uncertain");
+        ui.Expect("compare-row").IsAbsent();
+        ui.Fill("compare-filter", "");
+        Assert.NotEmpty(ui.FindAll(n => n.TestIdentifier == "compare-row"));
+        Assert.Equal((4, 2, 1), (api.Calls, io.Reads, io.Logs));
         mounted.Value = false;
         ui.RunUntil(() => pins[0] == null);
         Assert.Same(b, pins[1]);
@@ -215,7 +224,7 @@ public sealed class ComparisonTests : IDisposable
         Assert.Null(pins[1]);
         ui.RunUntil(() => !pods.Saving);
         ui.Expect("compare-row").IsAbsent();
-        Assert.Equal((4, 2, 1), (api.Calls, io.Reads, io.Logs));
+        Assert.Equal((4, 3, 1), (api.Calls, io.Reads, io.Logs));
     }
 
     [Fact]
@@ -228,11 +237,11 @@ public sealed class ComparisonTests : IDisposable
             new TestOptions { ImageDecoder = new Fuju.Imaging.PngDecoder() });
         var shell = ui.Find<Shell>();
         ui.RunUntil(() => shell.Ready);
-        ui.Click("connect");
+        ViewContainers(ui, shell);
         ui.RunUntil(() => shell.Page.Length > 0);
         void Inspect()
         {
-            ui.Click(ui.FindByText("worker"));
+            ui.Click(ui.Within("table").FindByText("worker"));
             ui.Click("tab-Evidence");
             ui.RunUntil(() => !shell.Inspecting);
             ui.Click("compare");
@@ -252,9 +261,27 @@ public sealed class ComparisonTests : IDisposable
         Assert.Null(pins[1]);
         ui.Click("compare-pin-1");
         ui.Press(Key.Escape);
-        ui.Click("workspace-close-1");
+        RetireOnlyWorkspace(ui);
         Assert.Null(pins[1]);
         Assert.Equal(5, api.Calls);
+    }
+
+    [Fact]
+    public void HostScopeVerdictRequiresTwoPinsAndKnownHostsForEquality()
+    {
+        var evidence = new Evidence(new("profile", Guid.NewGuid(), "a", "a/start"), null, null, null, null, null);
+        var pin = new ComparePin(evidence, default, "pod", 0, Container: "worker", Node: "one");
+        var unknown = pin with { Node = null };
+        Shell.CompareRow Host(ComparePin? left, ComparePin? right) => Shell.CompareRows(left, right)
+            .Single(r => r.Label == Expected("Host scope", "主机范围"));
+
+        Assert.Null(Host(null, pin).Verdict);
+        Assert.Null(Host(pin, null).Verdict);
+        Assert.Equal(Match.Unknown, Host(unknown, pin).Verdict);
+        Assert.Equal(Match.Unknown, Host(pin, unknown).Verdict);
+        Assert.Equal(Match.Unknown, Host(unknown, unknown).Verdict);
+        Assert.Equal(Match.Equal, Host(pin, pin).Verdict);
+        Assert.Equal(Match.Different, Host(pin, pin with { Node = "two" }).Verdict);
     }
 
     [Fact]

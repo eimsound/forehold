@@ -18,7 +18,6 @@ public sealed partial class Interactions
         owner.ActivateBrowser(browser, "demo");
         ui.RunUntilIdle();
         ui.Click("nav-Pod");
-        ui.Click("use-ns");
         Idle(ui, owner);
         var pod = Assert.Single(owner.KPage);
         ui.Click("workspace-open");
@@ -37,7 +36,7 @@ public sealed partial class Interactions
         Assert.Null(other.CurrentItem);
         io.Lease.ThrowIfExpired();
 
-        ui.Click("workspace-2");
+        ui.Click(ui.Within(owner).FindByTestId("workspace-2"));
         Search(ui, pod.Uid);
         session.Invalidate(io.Lease);
         Wait(ui, () => owner.Browser == null);
@@ -69,7 +68,6 @@ public sealed partial class Interactions
         var second = first.LiveWorkspaces.Single(s => s.IsActiveWorkspace);
         ui.Click(ui.Within(second).FindByTestId("manage"));
         ui.Type("cluster-name", "renamed");
-        ui.Click("cluster-production");
         ui.Click("mode-Icon");
         ui.Click("choose-Cloud");
         ui.Click("save");
@@ -78,7 +76,6 @@ public sealed partial class Interactions
         var stored = Files;
         var updated = Assert.Single(stored.Load());
         Assert.Equal("renamed", updated.Label);
-        Assert.True(updated.Production);
         Assert.Equal(updated, first.Target);
         Assert.Equal(updated, second.Target);
         Assert.Equal(AvatarIcon.Cloud, stored.AvatarFor(p.Id).Icon);
@@ -112,7 +109,7 @@ public sealed partial class Interactions
         ui.RunUntilIdle();
         Assert.Same(browser, first.Browser);
         Assert.Same(handle, Assert.Single(first.Forwards));
-        ui.Click("workspace-2");
+        ui.Click(ui.Within(first).FindByTestId("workspace-2"));
         var close = AppWindow.Of(second).Close();
         ui.RunUntilIdle();
         Assert.False(close.IsCompleted);
@@ -121,7 +118,7 @@ public sealed partial class Interactions
         ui.RunAnimations();
         Assert.Equal(0, io.Stops);
         Assert.True(first.IsMounted);
-        ui.Click("workspace-close-1");
+        CloseTab(ui, ui.Within(second).FindByTestId("workspace-1"));
         ui.RunAnimations();
         ui.Click(ui.FindByText(Expected("Stop and continue", "停止并继续")));
         Wait(ui, () => !first.IsMounted);
