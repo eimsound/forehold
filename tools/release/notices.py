@@ -10,7 +10,7 @@ DESKTOP = (*LINUX, "osx-arm64", "win-x64")
 
 # Packages without bundled license text. See the upstream revisions in README.md.
 LICENSES = {"Google.Protobuf/3.37.1": "protobuf", "YamlDotNet/18.1.2": "YamlDotNet",
-            **{f"Grpc.{part}/2.71.0": "grpc-dotnet" for part in ("Core.Api", "Net.Common", "Net.Client")}}
+            **{f"Grpc.{part}/2.85.0": "grpc-dotnet" for part in ("Core.Api", "Net.Common", "Net.Client")}}
 
 
 def package_dir(roots, relative):

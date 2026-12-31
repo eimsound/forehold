@@ -49,5 +49,5 @@ Only the AppImage appends [the runtime notices](licenses/type2-runtime). When ch
 The notice generator uses restored packages, the Native AOT runtime and compiler or Web runtime notices, containerd and CRI definitions, and connection icon credits. The following packages refer to license expressions in their NuGet manifests. The copies in `licenses/` come from the repository revisions recorded in those manifests. Review the matching text and update the version map when upgrading.
 
 - [Google.Protobuf 3.37.1](https://github.com/protocolbuffers/protobuf/blob/cd9ea386b0feb3983d4e9ea59bd5c07bd36f8183/LICENSE)
-- [Grpc.Core.Api, Grpc.Net.Client and Grpc.Net.Common 2.71.0](https://github.com/grpc/grpc-dotnet/blob/c2555f2951c56a23d6c57bae6970cdfd30c552a7/LICENSE)
+- [Grpc.Core.Api, Grpc.Net.Client and Grpc.Net.Common 2.85.0](https://github.com/grpc/grpc-dotnet/blob/a7767e28a2c2f4e89a17e9efb95f75e8a82637d0/LICENSE)
 - [YamlDotNet 18.1.2](https://github.com/aaubry/YamlDotNet/blob/96e95091cd4f554fe0e6b5adfdd78032aed87272/LICENSE.txt)
